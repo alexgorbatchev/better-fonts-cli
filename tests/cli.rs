@@ -259,4 +259,4 @@ fn parsing_rejects_invalid_driver_and_conflicting_flags_before_any_side_effect()
     assert_eq!(leaf.get_one::<bool>("restart"), Some(&false));
 }
 
-const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli/tree/main/skills/better-fonts\n";
+const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli-rust --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli-rust/tree/main/skills/better-fonts\n";

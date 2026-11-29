@@ -4,7 +4,7 @@ description: Use when operating better-fonts to inspect, patch, or restore macOS
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 11:57
-  last_modified: 2026-11-22 14:18
+  last_modified: 2026-11-29 09:55
   status: current
 ---
 
@@ -23,6 +23,10 @@ AGENT=1 better-fonts app unpatch slack --no-restart
 Treat exit 6 as a committed replacement followed by a restart or cleanup failure. Inspect the installed app before retrying. Exit 130 means cancellation; 2 means argument parsing failed; 1 means another failure; 0 means success.
 
 Use `better-fonts skill` for the offline canonical skill pointer. The local Rust implementation is version 0.1.0 with unpublished artifacts; the pointer identifies the source repository, whose Go releases are distinct artifacts.
+
+## Install the skill
+
+Run `better-fonts skill install <dir>` to fetch the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/better-fonts`, and prints `installed: <path>` on success. Run `better-fonts help skill install` for argument help.
 
 ## Contributing fixes
 

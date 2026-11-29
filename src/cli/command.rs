@@ -4,8 +4,9 @@ use cli_command_kit::{HelpOptions, Mode, TreeOptions};
 use std::path::PathBuf;
 pub fn help_options() -> HelpOptions {
     HelpOptions {
+        disable_completion: true,
         skill: Some(
-            cli_command_kit::SkillSource::new("alexgorbatchev/better-fonts-cli", "main")
+            cli_command_kit::SkillSource::new("alexgorbatchev/better-fonts-cli-rust", "main")
                 .expect("the fixed skill source names a GitHub repository"),
         ),
         tree: TreeOptions {

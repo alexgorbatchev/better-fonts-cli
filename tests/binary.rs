@@ -101,3 +101,50 @@ fn xdg_fallback_remains_home_dot_config_instead_of_platform_application_support(
     assert!(output.status.success());
     assert_eq!(output.stdout, b"~/.config/better-fonts/config.toml\n");
 }
+
+#[test]
+fn skill_install_help_and_existing_completion_work() {
+    let binary = env!("CARGO_BIN_EXE_better-fonts");
+    let install = std::process::Command::new(binary)
+        .env("AGENT", "0")
+        .args(["skill", "install", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(String::from_utf8(install.stdout).unwrap().contains("<dir>"));
+
+    let parent = std::path::Path::new(binary).parent().unwrap();
+    let collision = std::process::Command::new(binary)
+        .env("AGENT", "0")
+        .args(["skill", "install"])
+        .arg(parent)
+        .output()
+        .unwrap();
+    assert!(!collision.status.success());
+    let diagnostics = [collision.stdout, collision.stderr].concat();
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .contains("skill destination already exists")
+    );
+
+    let completion = std::process::Command::new(binary)
+        .env("AGENT", "0")
+        .args(["completion", "script", "bash"])
+        .output()
+        .unwrap();
+    assert!(
+        completion.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completion.stderr)
+    );
+    assert!(
+        String::from_utf8(completion.stdout)
+            .unwrap()
+            .contains("complete ")
+    );
+}
