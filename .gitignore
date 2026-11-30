@@ -7,3 +7,4 @@
 .cache/
 *.sqlite-wal
 *.sqlite-shm
+/.state/
