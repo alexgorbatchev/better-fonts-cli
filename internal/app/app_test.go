@@ -642,7 +642,83 @@ func TestPatchNativeWithoutBackup(t *testing.T) {
 	}
 }
 
-func TestReplaceWithoutBackupRestoresOriginalOnInstallFailure(t *testing.T) {
+func TestNativeSigningFailureLeavesLiveBundleUntouched(t *testing.T) {
+	tempDir := t.TempDir()
+	appPath := filepath.Join(tempDir, "Test.app")
+	macosDir := filepath.Join(appPath, "Contents", "MacOS")
+	if err := os.MkdirAll(macosDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(macosDir, "Test")
+	const original = "original executable"
+	if err := os.WriteFile(binary, []byte(original), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mock := &mockRunner{}
+	opts := PatchOptions{Font: "Test Font", Runner: mock, TempBaseDir: filepath.Join(tempDir, "cache")}
+	dylib, launcher, err := native.BuildArtifacts(opts.Font, opts.TempBaseDir, mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dylib, launcher} {
+		if err := os.WriteFile(path, []byte("test artifact"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := App{AppPath: appPath, Driver: DriverNativeHook, BinaryName: "Test"}
+	assertPristine := func(step string) {
+		t.Helper()
+		entries, err := os.ReadDir(macosDir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "Test" {
+			t.Fatalf("%s: live MacOS directory changed: %v, %v", step, entries, err)
+		}
+		if data, err := os.ReadFile(binary); err != nil || string(data) != original {
+			t.Fatalf("%s: live executable changed: %q, %v", step, data, err)
+		}
+		if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
+			t.Fatalf("%s: left staging directories: %v, %v", step, stage, err)
+		}
+	}
+
+	mock.failNext = true
+	if err := a.Patch(opts); err == nil || !strings.Contains(err.Error(), "codesigning") {
+		t.Fatalf("expected signing failure, got %v", err)
+	}
+	assertPristine("failed patch")
+
+	mock.failNext = false
+	if err := a.Patch(opts); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(binary + ".bak"); err != nil || string(data) != original {
+		t.Fatalf("default patch did not keep the executable backup: %q, %v", data, err)
+	}
+	patched, err := os.ReadFile(binary)
+	if err != nil || string(patched) != "test artifact" {
+		t.Fatalf("patch did not install the launcher: %q, %v", patched, err)
+	}
+
+	mock.failNext = true
+	if err := a.Unpatch(opts); err == nil || !strings.Contains(err.Error(), "codesigning") {
+		t.Fatalf("expected signing failure, got %v", err)
+	}
+	if data, err := os.ReadFile(binary); err != nil || !bytes.Equal(data, patched) {
+		t.Fatalf("failed unpatch changed the live launcher: %q, %v", data, err)
+	}
+
+	mock.failNext = false
+	if err := a.Unpatch(opts); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(binary); err != nil || string(data) != original {
+		t.Fatalf("unpatch did not restore the original executable: %q, %v", data, err)
+	}
+	if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
+		t.Fatalf("unpatch left staging directories: %v, %v", stage, err)
+	}
+}
+
+func TestReplaceStagedRestoresOriginalOnInstallFailure(t *testing.T) {
 	tempDir := t.TempDir()
 	appPath := filepath.Join(tempDir, "Test.app")
 	if err := os.Mkdir(appPath, 0o755); err != nil {
@@ -653,7 +729,7 @@ func TestReplaceWithoutBackupRestoresOriginalOnInstallFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := replaceWithoutBackup(appPath, "", false, &mockRunner{}, os.RemoveAll)
+	err := replaceStaged(appPath, "", false, &mockRunner{}, os.RemoveAll)
 	if err == nil || !strings.Contains(err.Error(), "installing patched app") {
 		t.Fatalf("expected install failure, got %v", err)
 	}
@@ -662,6 +738,63 @@ func TestReplaceWithoutBackupRestoresOriginalOnInstallFailure(t *testing.T) {
 	}
 	if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
 		t.Fatalf("rollback left staging directories: %v, %v", stage, err)
+	}
+}
+
+func TestReplaceStagedFailures(t *testing.T) {
+	tempDir := t.TempDir()
+	noop := func(string) error { return nil }
+
+	missing := filepath.Join(tempDir, "Missing.app")
+	if err := replaceStaged(missing, "", false, &mockRunner{}, noop); err == nil || !strings.Contains(err.Error(), "resolving app bundle") {
+		t.Fatalf("expected missing bundle error, got %v", err)
+	}
+	a := App{AppPath: missing, Driver: DriverNativeHook}
+	if err := a.Unpatch(PatchOptions{Runner: &mockRunner{}}); err == nil {
+		t.Fatalf("expected native unpatch of a missing bundle to fail")
+	}
+
+	appPath := filepath.Join(tempDir, "Test.app")
+	if err := os.Mkdir(appPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	patchErr := errors.New("patch failed")
+	if err := replaceStaged(appPath, "", false, &mockRunner{}, func(string) error { return patchErr }); !errors.Is(err, patchErr) {
+		t.Fatalf("expected patch error, got %v", err)
+	}
+
+	// Another installer replacing the live bundle mid-patch must not be overwritten.
+	err := replaceStaged(appPath, "", false, &mockRunner{}, func(string) error {
+		if err := os.Rename(appPath, appPath+".old"); err != nil {
+			return err
+		}
+		return os.Mkdir(appPath, 0o755)
+	})
+	if err == nil || !strings.Contains(err.Error(), "was replaced while preparing") {
+		t.Fatalf("expected replaced-bundle error, got %v", err)
+	}
+	if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
+		t.Fatalf("failures left staging directories: %v, %v", stage, err)
+	}
+
+	mock := &mockRunner{}
+	if err := replaceStaged(appPath, "Test", true, mock, noop); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.commands) != 2 || mock.commands[0][0] != "osascript" || mock.commands[1][0] != "open" {
+		t.Fatalf("expected quit then relaunch, got %v", mock.commands)
+	}
+
+	macosDir := filepath.Join(appPath, "Contents", "MacOS")
+	if err := os.MkdirAll(macosDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(macosDir, "Test"), []byte("original"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dry := App{AppPath: appPath, Driver: DriverNativeHook, BinaryName: "Test"}
+	if err := dry.Unpatch(PatchOptions{DryRun: true, Runner: &mockRunner{}}); err != nil {
+		t.Fatalf("native dry-run unpatch failed: %v", err)
 	}
 }
 

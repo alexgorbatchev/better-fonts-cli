@@ -148,20 +148,12 @@ func (a *App) Patch(opts PatchOptions) error {
 			Font: opts.Font, Restart: opts.Restart, DryRun: opts.DryRun,
 			CacheDir: cacheDir, Runner: opts.Runner, NoBackup: opts.NoBackup,
 		}
-		if !opts.NoBackup || opts.DryRun {
+		if opts.DryRun {
 			return native.PatchNativeApp(a.AppPath, nativeOpts)
 		}
 
-		runner := opts.Runner
-		if runner == nil {
-			runner = sysutil.DefaultRunner
-		}
-		binaryName, err := native.GetAppBinaryName(a.AppPath, runner)
-		if err != nil {
-			return err
-		}
 		nativeOpts.Restart = false
-		return replaceWithoutBackup(a.AppPath, binaryName, opts.Restart, runner, func(stagedApp string) error {
+		return a.replaceNativeStaged(opts, func(stagedApp string) error {
 			return native.PatchNativeApp(stagedApp, nativeOpts)
 		})
 	}
@@ -174,12 +166,32 @@ func (a *App) Patch(opts PatchOptions) error {
 // Unpatch removes the font patch from the target application.
 func (a *App) Unpatch(opts PatchOptions) error {
 	if a.Driver == DriverNativeHook {
-		return native.UnpatchNativeApp(a.AppPath, opts.Restart, opts.DryRun, opts.Runner)
+		if opts.DryRun {
+			return native.UnpatchNativeApp(a.AppPath, false, true, opts.Runner)
+		}
+		return a.replaceNativeStaged(opts, func(stagedApp string) error {
+			return native.UnpatchNativeApp(stagedApp, false, false, opts.Runner)
+		})
 	}
 
 	return a.applyTransformation(opts, func(oldPreload []byte) ([]byte, error) {
 		return patcher.StripPatch(oldPreload, a.PatchMarker), nil
 	})
+}
+
+// replaceNativeStaged modifies and re-signs a copy of the bundle, then swaps it
+// in. Signing the live bundle in place fails for bundles macOS protects (or
+// whose helpers are still running) and leaves a half-patched, unlaunchable app.
+func (a *App) replaceNativeStaged(opts PatchOptions, modify func(stagedApp string) error) error {
+	runner := opts.Runner
+	if runner == nil {
+		runner = sysutil.DefaultRunner
+	}
+	binaryName, err := native.GetAppBinaryName(a.AppPath, runner)
+	if err != nil {
+		return err
+	}
+	return replaceStaged(a.AppPath, binaryName, opts.Restart, runner, modify)
 }
 
 func (a *App) applyTransformation(opts PatchOptions, transform func([]byte) ([]byte, error)) error {
@@ -197,7 +209,7 @@ func (a *App) applyTransformation(opts PatchOptions, transform func([]byte) ([]b
 	}
 
 	if opts.NoBackup {
-		return replaceWithoutBackup(a.AppPath, a.ProcessName, opts.Restart, runner, func(stagedApp string) error {
+		return replaceStaged(a.AppPath, a.ProcessName, opts.Restart, runner, func(stagedApp string) error {
 			return a.transformElectronApp(stagedApp, runner, opts.NoBackup, transform)
 		})
 	}
@@ -308,7 +320,7 @@ func (a *App) transformElectronApp(workAppPath string, runner sysutil.Runner, re
 	return nil
 }
 
-func replaceWithoutBackup(appPath, processName string, restart bool, runner sysutil.Runner, patch func(string) error) (err error) {
+func replaceStaged(appPath, processName string, restart bool, runner sysutil.Runner, patch func(string) error) (err error) {
 	appPath, err = filepath.EvalSymlinks(appPath)
 	if err != nil {
 		return fmt.Errorf("resolving app bundle: %w", err)

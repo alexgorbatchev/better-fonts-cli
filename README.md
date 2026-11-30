@@ -58,7 +58,7 @@ For developers and technical users, `better-fonts` operates via two distinct eng
 - **CoreText Interposition (`DYLD_INTERPOSE`)**: Dynamically compiles an Objective-C library (`libfonthook.dylib`) using `clang` that interposes low-level macOS `CoreText` creation routines (`CTFontCreateWithName`, `CTFontCreateWithFontDescriptor`, and `CTFontCreateUIFontForLanguage`). When the target app requests fonts, the hook redirects the request to your configured font (with automatic variant mapping for Bold, Heavy, and Semibold weights) while explicitly passing through Apple private system fonts (prefixed with `.`) and symbol/emoji icon sets.
 - **WebKit Stylesheet Injection**: Text inside `WKWebView` renders in WebKit's out-of-process `WebContent` helper, which CoreText interposition cannot reach. The same library therefore hooks `-[WKWebView initWithFrame:configuration:]` and adds a document-start user script to every frame that adopts a constructed stylesheet setting your font (`* { font-family: "<font>", monospace !important; }`, skipping SVG and icon elements). Constructed stylesheets are not blocked by page CSP `style-src` rules. This covers web-based native shells such as Amp.
 - **Launcher Binary Substitution**: Renames the original Mach-O executable to `<binary>.orig` and substitutes a compiled C wrapper launcher (`wrapper_launcher`). When executed by macOS, the launcher discovers its directory via `_NSGetExecutablePath`, sets `DYLD_INSERT_LIBRARIES=libfonthook.dylib`, and calls `execv` on the original binary, passing through all process arguments and environment variables.
-- **Bundle Re-Signing**: Re-signs the modified `.app` bundle with `codesign --force --deep --sign -`.
+- **Staged Re-Signing**: Patches and unpatches a copy of the bundle prepared beside the app, re-signs that copy with `codesign --force --deep --sign -`, then swaps it in. The installed app stays untouched if any step fails, including when macOS refuses to re-sign the installed bundle in place. This needs write access to the app's parent directory.
 
 ## Prerequisites
 
@@ -246,7 +246,7 @@ Flags specific to the `patch` command:
 
 Target applications are passed as positional arguments (e.g. `better-fonts patch slack rekordbox`), or default to all configured applications when omitted.
 
-Run `better-fonts patch all --no-backup` to patch every installed app that Better Fonts knows about. This mode needs write access to the app's parent directory to prepare the patch beside the app. Native apps keep the original executable under the `.orig` name for launch and unpatch. The extra `.bak` is removed when re-patching a native app with this option.
+Run `better-fonts patch all --no-backup` to patch every installed app that Better Fonts knows about. This mode needs write access to the app's parent directory to prepare the patch beside the app, as native-hook patching always does. Native apps keep the original executable under the `.orig` name for launch and unpatch. The extra `.bak` is removed when re-patching a native app with this option.
 
 ### Command Flags (`unpatch`)
 
