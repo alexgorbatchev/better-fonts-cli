@@ -16,6 +16,8 @@ pub trait Runner {
         args: &[OsString],
         token: &CancellationToken,
     ) -> Result<Vec<u8>>;
+    /// Waits for an application that was asked to quit.
+    fn settle(&self, _token: &CancellationToken) {}
 }
 pub struct SystemRunner {
     pub scratch: PathBuf,
@@ -79,6 +81,14 @@ impl Runner for SystemRunner {
         let mut result = Vec::new();
         stdout.read_to_end(&mut result)?;
         Ok(result)
+    }
+    fn settle(&self, token: &CancellationToken) {
+        for _ in 0..50 {
+            if token.is_cancelled() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 pub(crate) fn check(token: &CancellationToken) -> Result<()> {

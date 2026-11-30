@@ -22,7 +22,7 @@ async fn offline_metadata_commands_have_exact_output_no_config_writes_and_write_
         cli::execute(["better-fonts", "--version"], &environment, &mut output)
             .await
             .unwrap();
-        assert_eq!(output, b"0.1.0\n");
+        assert_eq!(output, b"1.6.0\n");
         assert!(
             cli::execute(
                 ["better-fonts", "skill", "extra"],
@@ -61,7 +61,7 @@ async fn app_records_are_parseable_and_missing_explicit_targets_fail() {
             release: BTreeMap::new(),
         };
         let mut output = Vec::new();
-        cli::execute(["better-fonts", "app", "list"], &environment, &mut output)
+        cli::execute(["better-fonts", "list"], &environment, &mut output)
             .await
             .unwrap();
         assert!(String::from_utf8(output.clone()).unwrap().contains("Slack"));
@@ -71,17 +71,20 @@ async fn app_records_are_parseable_and_missing_explicit_targets_fail() {
             }
         }
         let mut output = Vec::new();
-        cli::execute(
-            ["better-fonts", "app", "status", "paseo"],
-            &environment,
-            &mut output,
-        )
-        .await
-        .unwrap();
-        assert!(String::from_utf8(output).unwrap().contains("installed"));
+        cli::execute(["better-fonts", "status"], &environment, &mut output)
+            .await
+            .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        if mode == Mode::Human {
+            assert!(output.starts_with(
+                "APP         DRIVER        INSTALLED   PATCHED   CURRENT FONT   PATH\n---         ------        ---------   -------   ------------   ----\nPaseo       electron      "
+            ), "{output}");
+        } else {
+            assert_eq!(output.lines().count(), 10);
+        }
         assert!(
             cli::execute(
-                ["better-fonts", "app", "patch", "missing-not-real"],
+                ["better-fonts", "patch", "missing-not-real"],
                 &environment,
                 &mut Vec::new()
             )
@@ -95,20 +98,19 @@ fn help_paths_include_alerts_and_native_tree_rendering() {
     for mode in [Mode::Human, Mode::Agent] {
         for path in [
             vec![],
-            vec!["app"],
-            vec!["app", "patch"],
-            vec!["app", "unpatch"],
-            vec!["app", "status"],
-            vec!["app", "list"],
+            vec!["patch"],
+            vec!["unpatch"],
+            vec!["status"],
+            vec!["list"],
             vec!["config"],
             vec!["config", "path"],
             vec!["config", "show"],
             vec!["config", "init"],
-            vec!["self"],
-            vec!["self", "upgrade"],
+            vec!["upgrade"],
+            vec!["completion"],
             vec!["skill"],
             vec!["help"],
-            vec!["help", "app"],
+            vec!["help", "patch"],
         ] {
             let generated = path.first() == Some(&"help");
             let mut args = vec!["better-fonts"];
@@ -177,7 +179,7 @@ async fn config_commands_roundtrip_and_home_paths_are_folded() {
     .unwrap();
     assert_eq!(
         String::from_utf8(output.clone()).unwrap(),
-        "~/config.toml\n"
+        format!("{}\n", environment.config.display())
     );
     assert!(!environment.config.exists());
     cli::execute(
@@ -197,10 +199,48 @@ async fn config_commands_roundtrip_and_home_paths_are_folded() {
     )
     .await
     .unwrap();
-    assert!(String::from_utf8(output).unwrap().contains("Custom"));
+    assert_eq!(output, b"font='Custom'\nrestart=false\n");
+    for (existing, line) in [
+        (true, "Config file already exists at ~/config.toml\n"),
+        (false, "Created default config file at ~/config.toml\n"),
+    ] {
+        if !existing {
+            fs::remove_file(&environment.config).unwrap();
+        }
+        output.clear();
+        cli::execute(
+            ["better-fonts", "config", "init"],
+            &environment,
+            &mut output,
+        )
+        .await
+        .unwrap();
+        assert_eq!(String::from_utf8(output.clone()).unwrap(), line);
+    }
+    let created = fs::read_to_string(&environment.config).unwrap();
+    assert!(created.contains("# [[custom_apps]]"), "{created}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ordinary = dir.path().join("ordinary");
+        fs::write(&ordinary, "").unwrap();
+        let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode(&environment.config), mode(&ordinary));
+    }
+    for group in ["", "config"] {
+        output.clear();
+        let mut args = vec!["better-fonts"];
+        args.extend((!group.is_empty()).then_some(group));
+        cli::execute(args, &environment, &mut output).await.unwrap();
+        let help = String::from_utf8(output.clone()).unwrap();
+        assert!(
+            help.contains("config") && help.contains("--verbose"),
+            "{help}"
+        );
+    }
 }
 #[tokio::test]
-async fn updater_defaults_to_typed_unpublished_error_and_validates_complete_channel() {
+async fn updater_defaults_to_the_canonical_channel_and_validates_complete_overrides() {
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp")).unwrap();
     let mut environment = Environment {
         mode: Mode::Agent,
@@ -209,54 +249,58 @@ async fn updater_defaults_to_typed_unpublished_error_and_validates_complete_chan
         cache: dir.path().join("cache"),
         release: BTreeMap::new(),
     };
-    let error = cli::execute(
-        ["better-fonts", "self", "upgrade"],
-        &environment,
-        &mut Vec::new(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        better_fonts_cli::Error::Dependency(cli_deps::Error::Unpublished)
-    ));
+    let channel = cli::updater(&environment).unwrap().channel.unwrap();
+    assert_eq!(
+        (channel.owner.as_str(), channel.repository.as_str()),
+        ("alexgorbatchev", "better-fonts-cli")
+    );
     environment
         .release
         .insert("BETTER_FONTS_RUST_RELEASE_OWNER".into(), "example".into());
     assert!(
-        cli::execute(
-            ["better-fonts", "self", "upgrade"],
-            &environment,
-            &mut Vec::new()
-        )
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("all three")
+        cli::execute(["better-fonts", "upgrade"], &environment, &mut Vec::new())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("all three")
     );
     assert!(!environment.config.exists());
 }
 #[test]
-fn parsing_rejects_invalid_driver_and_conflicting_flags_before_any_side_effect() {
+fn parsing_rejects_invalid_drivers_and_accepts_earlier_flag_forms() {
     let mode = Mode::Agent;
-    for args in [
-        vec!["better-fonts", "app", "patch", "--driver", "wrong"],
-        vec!["better-fonts", "app", "patch", "--restart", "--no-restart"],
-    ] {
-        assert!(cli::command(mode).try_get_matches_from(args).is_err());
-    }
+    assert!(
+        cli::command(mode)
+            .try_get_matches_from(["better-fonts", "patch", "--driver", "wrong"])
+            .is_err()
+    );
     let matches = cli::command(mode)
         .try_get_matches_from([
             "better-fonts",
-            "app",
+            "patch",
+            "--driver",
+            "Native-Hook",
+            "--restart",
+            "--no-restart",
+            "--dry-run=true",
+            "--no-backup=false",
+            "-v",
+        ])
+        .unwrap();
+    let leaf = matches.subcommand().unwrap().1;
+    assert!(leaf.get_flag("no-restart") && leaf.get_flag("dry-run"));
+    assert!(!leaf.get_flag("no-backup") && matches.get_flag("verbose"));
+    let matches = cli::command(mode)
+        .try_get_matches_from([
+            "better-fonts",
             "patch",
             "--restart=false",
             "--font",
             "Custom",
         ])
         .unwrap();
-    let leaf = matches.subcommand().unwrap().1.subcommand().unwrap().1;
+    let leaf = matches.subcommand().unwrap().1;
     assert_eq!(leaf.get_one::<bool>("restart"), Some(&false));
 }
 
-const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli-rust --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli-rust/tree/main/skills/better-fonts\n";
+const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli/tree/main/skills/better-fonts\n";

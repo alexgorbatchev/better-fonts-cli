@@ -20,11 +20,19 @@ pub enum Driver {
 impl std::str::FromStr for Driver {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "electron" => Ok(Self::Electron),
+        match s.to_lowercase().as_str() {
+            "" | "electron" => Ok(Self::Electron),
             "native-hook" => Ok(Self::NativeHook),
             _ => Err(invalid(format!("unknown driver: {s}"))),
         }
+    }
+}
+impl std::fmt::Display for Driver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Self::Electron => "electron",
+            Self::NativeHook => "native-hook",
+        })
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -48,6 +56,8 @@ pub struct Apply<'a> {
     pub patch: bool,
     pub restart: bool,
     pub dry_run: bool,
+    /// Drop the redundant executable backup of a native application.
+    pub no_backup: bool,
     pub cache: &'a Path,
 }
 fn safe_relative(path: &Path) -> bool {
@@ -126,16 +136,10 @@ impl App {
             .prefix(".better-fonts-stage-")
             .tempdir_in(original.parent().unwrap())?;
         let staged = stage.path().join(original.file_name().unwrap());
-        transaction::copy_tree(&original, &staged, token)?;
+        let identity = transaction::identity(&original)?;
+        transaction::copy_bundle(&original, &staged, options.cache, token)?;
         match self.driver {
-            Driver::NativeHook => native::transform(
-                &staged,
-                options.font,
-                options.patch,
-                options.cache,
-                runner,
-                token,
-            )?,
+            Driver::NativeHook => native::transform(&staged, options, runner, token)?,
             Driver::Electron => {
                 let mut archive = Archive::open(&self.archive_path(&staged)?)?;
                 let data = archive.extract(&self.preload_path)?;
@@ -173,16 +177,26 @@ impl App {
                 ],
                 token,
             )?;
+            // The application leaves after it has answered the request.
+            runner.settle(token);
         }
-        transaction::replace(&original, &staged, token)?;
-        if options.restart && !self.process_name.is_empty() {
+        let published = transaction::replace(&original, &staged, &identity, token);
+        if matches!(published, Err(Error::Cancelled)) || !options.restart {
+            return published;
+        }
+        // An application that was quit comes back even when it was not replaced.
+        let started = self.start(runner, token);
+        published?;
+        started.map_err(|e| Error::Committed(format!("application restart failed: {e}")))
+    }
+    fn start(&self, runner: &dyn Runner, token: &CancellationToken) -> Result<()> {
+        if !self.process_name.is_empty() {
             run(
                 runner,
                 "open",
                 &["-a".into(), self.process_name.clone().into()],
                 token,
-            )
-            .map_err(|e| Error::Committed(format!("application restart failed: {e}")))?;
+            )?;
         }
         Ok(())
     }

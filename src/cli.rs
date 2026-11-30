@@ -97,9 +97,8 @@ where
         .get_one::<PathBuf>("config")
         .unwrap_or(&environment.config);
     match matches.subcommand() {
-        Some(("completion", subject)) => {
+        Some(("completion", leaf)) => {
             use clap_complete::Generator;
-            let leaf = subject.subcommand().unwrap().1;
             let shell: clap_complete::Shell = leaf
                 .get_one::<String>("shell")
                 .unwrap()
@@ -115,48 +114,62 @@ where
             shell.try_generate(&tree, output)?;
         }
         Some(("config", subject)) => match subject.subcommand_name() {
-            Some("path") => writeln!(
-                output,
-                "{}",
-                environment.display(&path.display().to_string())
-            )?,
+            // Scripts use the printed path, so it stays openable.
+            Some("path") => writeln!(output, "{}", path.display())?,
             Some("init") => {
+                let existed = path.exists();
                 Config::ensure(path)?;
-                writeln!(
-                    output,
-                    "{}",
-                    environment.display(&path.display().to_string())
-                )?;
+                let line = if existed {
+                    "Config file already exists at"
+                } else {
+                    "Created default config file at"
+                };
+                human(output, environment, &format!("{line} {}", path.display()))?;
             }
             Some("show") => {
-                let config = Config::ensure(path)?;
-                write!(
-                    output,
-                    "{}",
-                    environment.display(
-                        &toml::to_string_pretty(&config).map_err(|e| invalid(e.to_string()))?
-                    )
-                )?;
+                Config::ensure(path)?;
+                output.write_all(&std::fs::read(path)?)?;
             }
-            _ => unreachable!(),
+            _ => {
+                command.build();
+                let mut group = command.find_subcommand("config").unwrap().clone();
+                group.write_long_help(output)?;
+            }
         },
-        Some(("self", _)) => {
-            let update = updater(environment)?
+        Some(("upgrade", _)) => {
+            let updater = updater(environment)?;
+            writeln!(output, "Checking for latest release...")?;
+            let update = updater
                 .update_running(env!("CARGO_PKG_VERSION"), token)
                 .await?;
-            writeln!(output, "{update:?}")?;
+            match update {
+                cli_deps::Update::Installed(version) => {
+                    writeln!(output, "Successfully upgraded better-fonts to v{version}!")?;
+                }
+                cli_deps::Update::Current(version) => {
+                    writeln!(output, "better-fonts is already up to date (v{version}).")?;
+                }
+            }
         }
-        Some(("app", subject)) => apps::execute(
-            subject,
-            path,
+        Some(("list", _)) => {
+            let config = Config::ensure(path)?;
+            apps::list(&apps::registry(&config, environment)?, environment, output)?;
+        }
+        Some(("status", _)) => {
+            let config = Config::ensure(path)?;
+            apps::status(&apps::registry(&config, environment)?, environment, output)?;
+        }
+        Some((operation @ ("patch" | "unpatch"), leaf)) => apps::mutate(
+            operation,
+            leaf,
+            &Config::ensure(path)?,
             environment,
             runner,
             output,
             token,
             matches.get_flag("verbose"),
         )?,
-
-        _ => unreachable!(),
+        _ => command.write_long_help(output)?,
     }
     Ok(())
 }
@@ -171,20 +184,17 @@ fn without_descriptions(command: Command) -> Command {
         })
         .mut_subcommands(without_descriptions)
 }
-fn record(
-    output: &mut impl Write,
-    environment: &Environment,
-    value: &serde_json::Value,
-    human: &str,
-) -> Result<()> {
-    let text = if environment.mode == Mode::Agent {
-        serde_json::to_string(value)?
-    } else {
-        human.to_owned()
-    };
-    writeln!(output, "{}", environment.display(&text))?;
+/// One machine-readable record. Its paths stay openable.
+fn record(output: &mut impl Write, value: &serde_json::Value) -> Result<()> {
+    serde_json::to_writer(&mut *output, value)?;
+    writeln!(output)?;
     Ok(())
 }
+fn human(output: &mut impl Write, environment: &Environment, line: &str) -> Result<()> {
+    writeln!(output, "{}", environment.display(line))?;
+    Ok(())
+}
+/// The canonical release repository, unless another channel is configured.
 pub fn updater(environment: &Environment) -> Result<cli_deps::Updater> {
     let keys = [
         "BETTER_FONTS_RUST_RELEASE_BASE_URL",
@@ -196,7 +206,13 @@ pub fn updater(environment: &Environment) -> Result<cli_deps::Updater> {
         .map(|key| environment.release.get(*key).filter(|v| !v.is_empty()))
         .collect();
     if values.iter().all(|v| v.is_none()) {
-        return Ok(cli_deps::Updater::default());
+        return Ok(cli_deps::Updater {
+            channel: Some(cli_deps::ReleaseChannel::new(
+                "https://github.com",
+                "alexgorbatchev",
+                "better-fonts-cli",
+            )?),
+        });
     }
     if values.iter().any(|v| v.is_none()) {
         return Err(invalid(

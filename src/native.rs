@@ -1,8 +1,10 @@
 use crate::{
-    Result, invalid,
+    Result,
+    app::Apply,
+    invalid,
     process::{Runner, run},
+    sha256_hex,
 };
-use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     fs,
@@ -91,13 +93,27 @@ pub(crate) fn status(bundle: &Path) -> Result<(bool, Option<String>)> {
     let font = if patched {
         match fs::read(directory.join(MANIFEST)) {
             Ok(data) => Some(serde_json::from_slice::<String>(&data)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => embedded_font(&library)?,
             Err(e) => return Err(e.into()),
         }
     } else {
         None
     };
     Ok((patched, font))
+}
+/// Hooks installed by earlier releases have no manifest. They name the font
+/// only inside the compiled library, where just the default family is recognizable.
+fn embedded_font(library: &Path) -> Result<Option<String>> {
+    const FAMILY: &[u8] = b"Maple Mono";
+    let data = fs::read(library)?;
+    let Some(start) = data.windows(FAMILY.len()).position(|w| w == FAMILY) else {
+        return Ok(None);
+    };
+    let name = data[start..].split(|b| *b == 0).next().unwrap_or_default();
+    Ok(std::str::from_utf8(name)
+        .ok()
+        .filter(|name| name.len() < 64)
+        .map(str::to_owned))
 }
 fn c_string(font: &str) -> String {
     format!(
@@ -131,10 +147,7 @@ fn compile(
     {
         return Err(invalid("unsupported application architecture"));
     }
-    let key = format!(
-        "{:x}",
-        Sha256::digest(format!("{font}\n{text}\n{HOOK}\n{LAUNCHER}"))
-    );
+    let key = sha256_hex(format!("{font}\n{text}\n{HOOK}\n{LAUNCHER}").as_bytes());
     let build = cache.join("build");
     fs::create_dir_all(&build)?;
     let output = build.join(key);
@@ -143,9 +156,14 @@ fn compile(
     if library.is_file() && wrapper.is_file() {
         return Ok((library, wrapper));
     }
-    let work = tempfile::Builder::new()
-        .prefix("compile-")
-        .tempdir_in(&build)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("compile-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o777));
+    }
+    let work = builder.tempdir_in(&build)?;
     let source = work.path().join("hook.m");
     let launcher = work.path().join("launcher.c");
     fs::write(&source, HOOK)?;
@@ -162,6 +180,8 @@ fn compile(
         "CoreText".into(),
         "-framework".into(),
         "Foundation".into(),
+        "-framework".into(),
+        "WebKit".into(),
         format!("-DTARGET_FONT_NAME={}", c_string(font)).into(),
     ];
     args.extend(arch.clone());
@@ -193,19 +213,18 @@ fn compile(
 }
 pub(crate) fn transform(
     bundle: &Path,
-    font: &str,
-    patch: bool,
-    cache: &Path,
+    options: &Apply<'_>,
     runner: &dyn Runner,
     token: &CancellationToken,
 ) -> Result<()> {
+    let font = options.font;
     let executable = binary(bundle)?;
     validate_paths(bundle, &executable)?;
     let directory = executable.parent().unwrap();
     let original = suffix(&executable, ".orig");
     let backup = suffix(&executable, ".bak");
     let library = directory.join("libfonthook.dylib");
-    if patch {
+    if options.patch {
         if font.trim().is_empty() || font.contains('\0') {
             return Err(invalid("invalid font name"));
         }
@@ -216,18 +235,22 @@ pub(crate) fn transform(
         } else {
             &executable
         };
-        let (built_library, wrapper) = compile(source, font, cache, runner, token)?;
+        let (built_library, wrapper) = compile(source, font, options.cache, runner, token)?;
         if !backup.exists() {
             fs::copy(source, &backup)?;
         }
         fs::copy(&backup, &original)?;
+        if options.no_backup {
+            fs::remove_file(&backup)?;
+        }
         fs::copy(built_library, &library)?;
         fs::copy(wrapper, &executable)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
-            fs::set_permissions(&original, fs::Permissions::from_mode(0o755))?;
+            for path in [&executable, &original, &library] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            }
         }
         fs::write(directory.join(MANIFEST), serde_json::to_vec(font)?)?;
     } else {

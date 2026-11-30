@@ -1,12 +1,9 @@
 use crate::{Result, invalid};
 fn marker(id: &str) -> Result<String> {
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    // The marker is written inside a JavaScript block comment.
+    if id.is_empty() || id.contains("*/") || id.chars().any(char::is_control) {
         return Err(invalid(
-            "app ID must contain only ASCII letters, digits, hyphen or underscore",
+            "app ID must be nonempty without control characters or a comment end",
         ));
     }
     Ok(format!("fonted-{id}-patch"))

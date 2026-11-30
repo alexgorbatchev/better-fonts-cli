@@ -4,11 +4,66 @@ use std::{
     path::Path,
 };
 use tokio_util::sync::CancellationToken;
-pub(crate) fn copy_tree(
+/// Copies a bundle for staging. Apple's copier also carries access control
+/// lists and the protected attributes that other programs cannot set.
+#[cfg(target_os = "macos")]
+pub(crate) fn copy_bundle(
     source: &Path,
     destination: &Path,
+    cache: &Path,
     token: &CancellationToken,
 ) -> Result<()> {
+    use crate::process::{SystemRunner, run};
+    let runner = SystemRunner {
+        scratch: cache.join("process"),
+    };
+    run(
+        &runner,
+        "/usr/bin/ditto",
+        &[source.as_os_str().into(), destination.as_os_str().into()],
+        token,
+    )?;
+    Ok(())
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn copy_bundle(
+    source: &Path,
+    destination: &Path,
+    _cache: &Path,
+    token: &CancellationToken,
+) -> Result<()> {
+    copy_tree(source, destination, token)
+}
+/// Preserves extended attributes, except the ones only macOS may assign.
+#[cfg(unix)]
+pub(crate) fn copy_attributes(source: &Path, destination: &Path) -> std::io::Result<()> {
+    for attribute in xattr::list(source)? {
+        if let Some(value) = xattr::get(source, &attribute)? {
+            match xattr::set(destination, &attribute, &value) {
+                Err(_) if attribute == "com.apple.provenance" || attribute == "com.apple.macl" => {}
+                result => result?,
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+pub(crate) fn copy_attributes(_: &Path, _: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+/// Identifies a bundle directory, to notice that an updater replaced it.
+#[cfg(unix)]
+pub(crate) fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+#[cfg(not(unix))]
+pub(crate) fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    fs::metadata(path).map(|_| (0, 0))
+}
+#[cfg(not(target_os = "macos"))]
+fn copy_tree(source: &Path, destination: &Path, token: &CancellationToken) -> Result<()> {
     check(token)?;
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
@@ -30,16 +85,11 @@ pub(crate) fn copy_tree(
             "application contains unsupported special filesystem object",
         ));
     }
-    for attribute in xattr::list(source)? {
-        if let Some(value) = xattr::get(source, &attribute)? {
-            xattr::set(destination, &attribute, &value)?;
-        }
-    }
+    copy_attributes(source, destination)?;
     Ok(())
 }
 pub(crate) fn lock(path: &Path) -> Result<File> {
-    use sha2::{Digest, Sha256};
-    let key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let key = crate::sha256_hex(path.as_os_str().as_encoded_bytes());
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -54,8 +104,19 @@ pub(crate) fn lock(path: &Path) -> Result<File> {
         .map_err(|e| invalid(format!("application is busy or cannot be locked: {e}")))?;
     Ok(file)
 }
-pub(crate) fn replace(original: &Path, staged: &Path, token: &CancellationToken) -> Result<()> {
+pub(crate) fn replace(
+    original: &Path,
+    staged: &Path,
+    expected: &(u64, u64),
+    token: &CancellationToken,
+) -> Result<()> {
     check(token)?;
+    if identity(original)? != *expected {
+        return Err(invalid(format!(
+            "{} was replaced while preparing the patch",
+            original.display()
+        )));
+    }
     let backup = tempfile::Builder::new()
         .prefix(".better-fonts-backup-")
         .tempdir_in(

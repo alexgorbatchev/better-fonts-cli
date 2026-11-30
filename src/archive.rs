@@ -1,8 +1,7 @@
 //! Chromium Pickle header framing verified against electron/asar disk.ts.
 //! Unknown JSON properties survive edits; unchanged packed data is streamed.
-use crate::{Result, invalid};
+use crate::{Result, invalid, sha256_hex as hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -75,9 +74,6 @@ fn entry_mut<'a>(header: &'a mut Value, path: &str) -> Option<&'a mut Value> {
         node = node.get_mut("files")?.get_mut(name)?;
     }
     Some(node)
-}
-fn hex(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
 }
 
 impl Archive {
@@ -182,11 +178,7 @@ impl Archive {
         output
             .as_file()
             .set_permissions(self.file.metadata()?.permissions())?;
-        for attribute in xattr::list(&self.path)? {
-            if let Some(value) = xattr::get(&self.path, &attribute)? {
-                xattr::set(output.path(), &attribute, &value)?;
-            }
-        }
+        crate::transaction::copy_attributes(&self.path, output.path())?;
         for word in [4, payload, payload - 4, json.len() as u32] {
             output.write_all(&word.to_le_bytes())?;
         }

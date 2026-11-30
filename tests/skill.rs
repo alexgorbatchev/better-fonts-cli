@@ -36,4 +36,4 @@ fn operational_documents_cover_the_native_command_tree_and_printed_skill_locatio
     }
 }
 
-const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli-rust --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli-rust/tree/main/skills/better-fonts\n";
+const INSTALL_TEXT: &str = "Install the better-fonts skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/better-fonts-cli --skill better-fonts\n\nSkill:\n\n  https://github.com/alexgorbatchev/better-fonts-cli/tree/main/skills/better-fonts\n";

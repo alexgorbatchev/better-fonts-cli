@@ -15,7 +15,7 @@ async fn completion_scripts_cover_native_commands_and_optional_descriptions() {
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let mut output = Vec::new();
         cli::execute(
-            ["better-fonts", "completion", "script", shell],
+            ["better-fonts", "completion", shell],
             &environment,
             &mut output,
         )
@@ -27,13 +27,7 @@ async fn completion_scripts_cover_native_commands_and_optional_descriptions() {
         assert!(script.contains("no-restart"));
         let mut output = Vec::new();
         cli::execute(
-            [
-                "better-fonts",
-                "completion",
-                "script",
-                shell,
-                "--no-descriptions",
-            ],
+            ["better-fonts", "completion", shell, "--no-descriptions"],
             &environment,
             &mut output,
         )
@@ -42,13 +36,13 @@ async fn completion_scripts_cover_native_commands_and_optional_descriptions() {
         assert!(
             !String::from_utf8(output)
                 .unwrap()
-                .contains("Apply the configured font")
+                .contains("Patch applications to use")
         );
     }
     assert!(!environment.config.exists());
     assert!(
         cli::execute(
-            ["better-fonts", "completion", "script", "unknown"],
+            ["better-fonts", "completion", "unknown"],
             &environment,
             &mut Vec::new()
         )

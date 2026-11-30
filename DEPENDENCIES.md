@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 11:57
-last_modified: 2026-10-14 11:57
+last_modified: 2026-11-30 14:00
 status: current
 ---
 
@@ -16,8 +16,8 @@ The source is [alexgorbatchev/better-fonts-cli](https://github.com/alexgorbatche
 | XML/binary bundle plist | [plist](https://docs.rs/plist/latest/plist/) Value parsing |
 | OS paths and attributes | dirs home resolution, native std filesystem/process APIs, [xattr](https://docs.rs/xattr/latest/xattr/) without symlink dereferencing |
 | Artifact hashing and integrity | SHA256 via sha2; native std file locks; tempfile adjacent stages |
-| Upgrade release/checksum/install | Native cli-deps Updater, explicitly configured Rust release channel |
-| Apple font hook and executable launcher | Embedded Objective-C/C assets compiled by Apple clang against CoreText/Foundation, preserving Mach-O DYLD_INTERPOSE semantics |
+| Upgrade release/checksum/install | Native cli-deps Updater on the canonical GitHub repository, or an explicitly configured channel |
+| Apple font hook and executable launcher | Embedded Objective-C/C assets compiled by Apple clang against CoreText/Foundation/WebKit, preserving Mach-O DYLD_INTERPOSE semantics |
 
 ## Archive and fuse implementation
 
@@ -33,9 +33,9 @@ Fuse detection follows [Electron fuses](https://github.com/electron/fuses/blob/m
 - Font values are encoded as JavaScript JSON/CSS strings or C octal UTF-8 bytes. Patch removal parses bounded injection blocks and preserves neighboring code/newlines. Existing persisted Go blocks remain readable.
 - Quit/sign/compile failures propagate before bundle replacement. A failed publication restores the original when possible; failed restoration preserves and identifies the backup. Post-publication restart failures retain a committed result with exit 6.
 - Adjacent persistent file locks coordinate the same canonical bundle across different cache settings. Temporary stages/build directories have unique names; subprocess cancellation terminates process groups.
-- XDG environment overrides remain supported. Fallbacks use the source project's documented `~/.config` and `~/.cache` paths; the Go implementation's platform UserConfigDir/UserCacheDir calls otherwise select Application Support/Caches on macOS, contrary to that documentation.
+- XDG environment overrides remain supported. Fallbacks use the source project's documented `~/.config` and `~/.cache` paths; the Go implementation's platform UserConfigDir/UserCacheDir calls otherwise select Application Support/Caches on macOS, contrary to that documentation. A configuration file there stays in use until the documented one exists.
 - Native launchers execute the preserved `.orig` even when the executable name contains Launcher, retain caller DYLD libraries, and use dynamically sized paths. CoreText descriptor overrides retain other descriptor attributes. Hook diagnostics write to stderr.
 - Custom ASAR paths must remain inside the bundle. Unknown explicit app targets fail, rather than reporting successful work without a selected app.
-- The public domain command tree uses `app patch/unpatch/status/list`, `config path/show/init`, and `self upgrade`; it retains native shell completion generation under `completion script`.
+- Patch failures of any selected app make the command fail after the remaining apps. Agent mode prints JSON records for apps. `config path` creates no file.
 
 Actual macOS CoreText rendering, application launch, ad-hoc signature acceptance, hardened-runtime restrictions, and Gatekeeper behavior require a Mac. Linux tests verify filesystem/archive/argument/recovery orchestration and native cancellation, without proving those Apple runtime outcomes.

@@ -74,6 +74,7 @@ fn cached_compilation_reuses_both_artifacts_and_font_is_encoded_as_c_bytes() {
         patch: true,
         restart: false,
         dry_run: false,
+        no_backup: false,
         cache: &cache,
     };
     app.apply(&options, &compiler, &token).unwrap();
@@ -88,12 +89,24 @@ fn cached_compilation_reuses_both_artifacts_and_font_is_encoded_as_c_bytes() {
     fs::remove_file(app.path.join("Contents/MacOS/Native.bak")).unwrap();
     fs::remove_file(app.path.join("Contents/MacOS/.better-fonts.json")).unwrap();
     assert_eq!(app.status().unwrap().font, None);
+    let library = app.path.join("Contents/MacOS/libfonthook.dylib");
+    for (data, font) in [
+        (
+            b"\x01\0Maple Mono Normal NF\0tail".as_slice(),
+            Some("Maple Mono Normal NF"),
+        ),
+        (b"compiled", None),
+    ] {
+        fs::write(&library, data).unwrap();
+        assert_eq!(app.status().unwrap().font.as_deref(), font);
+    }
     app.apply(
         &Apply {
             font: "irrelevant",
             patch: false,
             restart: false,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &compiler,
@@ -128,6 +141,7 @@ fn unsupported_architecture_empty_artifacts_ambiguous_executables_and_invalid_pl
                     patch: true,
                     restart: false,
                     dry_run: false,
+                    no_backup: false,
                     cache: &dir.path().join("cache")
                 },
                 &compiler,
@@ -172,15 +186,15 @@ fn app_lock_rejects_a_second_writer_and_releases_on_drop() {
     let dir = temp();
     let app = fixture(dir.path());
     let cache = dir.path().join("independent-cache");
-    let key = format!(
-        "{:x}",
-        Sha256::digest(
-            fs::canonicalize(&app.path)
-                .unwrap()
-                .as_os_str()
-                .as_encoded_bytes()
-        )
-    );
+    let key: String = Sha256::digest(
+        fs::canonicalize(&app.path)
+            .unwrap()
+            .as_os_str()
+            .as_encoded_bytes(),
+    )
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
     let lock = fs::File::create(dir.path().join(format!(".better-fonts-{key}.lock"))).unwrap();
     lock.lock().unwrap();
     let compiler = Compiler {
@@ -194,6 +208,7 @@ fn app_lock_rejects_a_second_writer_and_releases_on_drop() {
         patch: true,
         restart: false,
         dry_run: false,
+        no_backup: false,
         cache: &cache,
     };
     assert!(
@@ -228,6 +243,7 @@ fn special_bundle_files_fail_without_blocking_or_touching_originals() {
                 patch: true,
                 restart: false,
                 dry_run: false,
+                no_backup: false,
                 cache: &dir.path().join("cache")
             },
             &compiler,

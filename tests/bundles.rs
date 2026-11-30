@@ -84,6 +84,7 @@ fn native_compile_and_sign_failures_leave_original_bundle_unmodified() {
                     patch: true,
                     restart: false,
                     dry_run: false,
+                    no_backup: false,
                     cache: &dir.path().join("cache")
                 },
                 &runner,
@@ -115,6 +116,7 @@ fn native_patch_unpatch_preserves_backup_reports_font_and_uses_exact_process_arg
             patch: true,
             restart: true,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &runner,
@@ -141,6 +143,7 @@ fn native_patch_unpatch_preserves_backup_reports_font_and_uses_exact_process_arg
             patch: false,
             restart: false,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &runner,
@@ -153,6 +156,97 @@ fn native_patch_unpatch_preserves_backup_reports_font_and_uses_exact_process_arg
     );
     assert!(!app.status().unwrap().patched);
     assert!(!app.path.join("Contents/MacOS/TestLauncher.orig").exists());
+}
+#[test]
+fn no_backup_drops_the_redundant_copy_and_still_unpatches() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp")).unwrap();
+    let app = native(&dir.path().join("Demo.app"));
+    let cache = dir.path().join("cache");
+    let runner = Tools {
+        fail: None,
+        calls: Default::default(),
+    };
+    let token = CancellationToken::new();
+    let executable = app.path.join("Contents/MacOS/TestLauncher");
+    let backup = app.path.join("Contents/MacOS/TestLauncher.bak");
+    let mut options = Apply {
+        font: "Custom",
+        patch: true,
+        restart: false,
+        dry_run: false,
+        no_backup: false,
+        cache: &cache,
+    };
+    app.apply(&options, &runner, &token).unwrap();
+    assert!(backup.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let library = fs::metadata(app.path.join("Contents/MacOS/libfonthook.dylib")).unwrap();
+        assert_eq!(library.permissions().mode() & 0o777, 0o755);
+    }
+    options.no_backup = true;
+    app.apply(&options, &runner, &token).unwrap();
+    assert!(!backup.exists());
+    app.apply(&options, &runner, &token).unwrap();
+    assert_eq!(
+        fs::read(app.path.join("Contents/MacOS/TestLauncher.orig")).unwrap(),
+        b"original executable"
+    );
+    options.patch = false;
+    app.apply(&options, &runner, &token).unwrap();
+    assert_eq!(fs::read(executable).unwrap(), b"original executable");
+    let calls = runner.calls.lock().unwrap();
+    let clang = calls
+        .iter()
+        .find(|(name, args)| name == "clang" && args.iter().any(|a| a == "-dynamiclib"))
+        .unwrap();
+    for framework in ["CoreText", "Foundation", "WebKit"] {
+        assert!(clang.1.iter().any(|a| a == framework), "{framework}");
+    }
+}
+#[test]
+fn a_bundle_replaced_during_preparation_is_kept() {
+    struct Updater(PathBuf);
+    impl Runner for Updater {
+        fn output(
+            &self,
+            program: &OsStr,
+            args: &[OsString],
+            _: &CancellationToken,
+        ) -> better_fonts_cli::Result<Vec<u8>> {
+            if program == "lipo" {
+                return Ok(b"arm64".to_vec());
+            }
+            if program == "clang" {
+                let i = args.iter().position(|a| a == "-o").unwrap();
+                fs::write(&args[i + 1], b"native compiled artifact").unwrap();
+            }
+            if program == "codesign" {
+                fs::rename(&self.0, self.0.with_extension("old")).unwrap();
+                fs::create_dir(&self.0).unwrap();
+            }
+            Ok(Vec::new())
+        }
+    }
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp")).unwrap();
+    let app = native(&dir.path().join("Demo.app"));
+    let error = app
+        .apply(
+            &Apply {
+                font: "Custom",
+                patch: true,
+                restart: false,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &Updater(app.path.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("was replaced"), "{error}");
+    assert_eq!(fs::read_dir(&app.path).unwrap().count(), 0);
 }
 #[test]
 fn dry_run_and_cancel_never_compile_or_publish() {
@@ -169,6 +263,7 @@ fn dry_run_and_cancel_never_compile_or_publish() {
             patch: true,
             restart: true,
             dry_run: true,
+            no_backup: false,
             cache: &dir.path().join("cache"),
         },
         &runner,
@@ -184,6 +279,7 @@ fn dry_run_and_cancel_never_compile_or_publish() {
                 patch: true,
                 restart: false,
                 dry_run: false,
+                no_backup: false,
                 cache: &dir.path().join("cache")
             },
             &runner,
@@ -208,6 +304,7 @@ fn custom_app_without_process_name_patches_without_attempting_an_empty_restart()
             patch: true,
             restart: true,
             dry_run: false,
+            no_backup: false,
             cache: &dir.path().join("cache"),
         },
         &runner,

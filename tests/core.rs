@@ -90,7 +90,7 @@ fn injection_roundtrips_exact_preload_and_escapes_font_without_deleting_other_co
         injection::strip("/*fonted-demo-patch*/unrelated();", "demo").unwrap(),
         "/*fonted-demo-patch*/unrelated();"
     );
-    assert!(injection::inject(original, "../bad", font).is_err());
+    assert!(injection::inject(original, "bad*/id", font).is_err());
     assert!(injection::inject(original, "demo", "bad\0font").is_err());
 }
 

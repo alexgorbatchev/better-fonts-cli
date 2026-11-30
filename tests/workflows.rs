@@ -96,6 +96,7 @@ fn electron_patch_repatch_and_unpatch_preserve_preload_bytes_metadata_and_other_
             patch: true,
             restart: false,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &tools,
@@ -109,6 +110,7 @@ fn electron_patch_repatch_and_unpatch_preserve_preload_bytes_metadata_and_other_
             patch: true,
             restart: false,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &tools,
@@ -122,6 +124,7 @@ fn electron_patch_repatch_and_unpatch_preserve_preload_bytes_metadata_and_other_
             patch: false,
             restart: false,
             dry_run: false,
+            no_backup: false,
             cache: &cache,
         },
         &tools,
@@ -161,6 +164,7 @@ fn publication_failure_restores_original_and_quit_failure_prevents_publication()
                     patch: true,
                     restart: true,
                     dry_run: false,
+                    no_backup: false,
                     cache: &dir.path().join("cache")
                 },
                 &tools,
@@ -172,7 +176,11 @@ fn publication_failure_restores_original_and_quit_failure_prevents_publication()
             fs::read(app.path.join("Contents/Resources/app.asar")).unwrap(),
             original
         );
-        assert!(!tools.calls.lock().unwrap().iter().any(|v| v == "open"));
+        // An application that was quit is started again.
+        assert_eq!(
+            tools.calls.lock().unwrap().iter().any(|v| v == "open"),
+            remove_stage
+        );
     }
 }
 #[test]
@@ -191,6 +199,7 @@ fn restart_failure_is_committed_and_archive_paths_cannot_escape_staging() {
                 patch: true,
                 restart: true,
                 dry_run: false,
+                no_backup: false,
                 cache: &dir.path().join("cache"),
             },
             &tools,
@@ -224,7 +233,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     let token = CancellationToken::new();
     let mut output = Vec::new();
     cli::execute_with(
-        ["better-fonts", "app", "patch", "--font", "Flag"],
+        ["better-fonts", "patch", "--font", "Flag"],
         &environment,
         &tools,
         &mut output,
@@ -236,7 +245,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     assert!(!tools.calls.lock().unwrap().iter().any(|v| v == "open"));
     output.clear();
     cli::execute_with(
-        ["better-fonts", "--verbose", "app", "status", "demo"],
+        ["better-fonts", "status"],
         &environment,
         &tools,
         &mut output,
@@ -246,7 +255,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     .unwrap();
     assert!(String::from_utf8(output).unwrap().contains("Flag"));
     cli::execute_with(
-        ["better-fonts", "app", "unpatch", "--no-restart"],
+        ["better-fonts", "unpatch", "--no-restart"],
         &environment,
         &tools,
         &mut Vec::new(),
@@ -264,7 +273,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     };
     let mut preview = Vec::new();
     cli::execute_with(
-        ["better-fonts", "--verbose", "app", "patch", "--dry-run"],
+        ["better-fonts", "--verbose", "patch", "--dry-run"],
         &human,
         &tools,
         &mut preview,
@@ -273,11 +282,81 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     .await
     .unwrap();
     let preview = String::from_utf8(preview).unwrap();
-    assert!(preview.contains("dry-run font=Per App restart=false ~/Demo.app"));
+    assert_eq!(
+        preview,
+        "Would patch Demo [electron] (~/Demo.app) with font \"Per App\"...\nRestart: false\n"
+    );
     assert!(!app.status().unwrap().patched);
+    for (args, lines) in [
+        (
+            &["unpatch"][..],
+            "Demo (~/Demo.app) is already in its clean unpatched state.\n",
+        ),
+        (
+            &["patch", "--font", ""],
+            "Patching Demo [electron] (~/Demo.app) with font \"Per App\"...\nSuccessfully patched Demo!\n",
+        ),
+        (
+            &["unpatch"],
+            "Unpatching Demo [electron] (~/Demo.app)...\nSuccessfully unpatched Demo!\n",
+        ),
+        (
+            &["patch", "telegram"],
+            "Telegram (/Applications/Telegram.app) is not installed.\n",
+        ),
+    ] {
+        let mut argv = vec!["better-fonts"];
+        argv.extend(args);
+        let mut output = Vec::new();
+        cli::execute_with(argv, &human, &tools, &mut output, &token)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), lines);
+    }
+    let mut records = Vec::new();
+    cli::execute_with(
+        ["better-fonts", "patch", "demo", "--dry-run"],
+        &environment,
+        &tools,
+        &mut records,
+        &token,
+    )
+    .await
+    .unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&records).unwrap();
+    assert_eq!(record["path"], app.path.to_str().unwrap());
+    let archive = app.path.join("Contents/Resources/app.asar");
+    fs::rename(&archive, archive.with_extension("hidden")).unwrap();
+    for (environment, expected) in [(&human, "Error: "), (&environment, "\"error\":")] {
+        let mut output = Vec::new();
+        cli::execute_with(
+            ["better-fonts", "status"],
+            environment,
+            &tools,
+            &mut output,
+            &token,
+        )
+        .await
+        .unwrap();
+        assert!(String::from_utf8(output).unwrap().contains(expected));
+    }
+    fs::rename(archive.with_extension("hidden"), &archive).unwrap();
+    let mut none = Vec::new();
+    let empty = Environment {
+        mode: Mode::Human,
+        home: None,
+        config: dir.path().join("empty.toml"),
+        cache: environment.cache.clone(),
+        release: BTreeMap::new(),
+    };
+    fs::write(&empty.config, "apps=['removed-app']\n").unwrap();
+    cli::execute_with(["better-fonts", "patch"], &empty, &tools, &mut none, &token)
+        .await
+        .unwrap();
+    assert_eq!(none, b"No matching applications found to patch.\n");
     let mut missing = Vec::new();
     cli::execute_with(
-        ["better-fonts", "app", "patch", "paseo"],
+        ["better-fonts", "patch", "paseo"],
         &environment,
         &tools,
         &mut missing,
@@ -294,7 +373,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     cancelled.cancel();
     assert!(matches!(
         cli::execute_with(
-            ["better-fonts", "app", "patch"],
+            ["better-fonts", "patch"],
             &environment,
             &tools,
             &mut Vec::new(),
@@ -309,7 +388,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
         calls: Default::default(),
     };
     let error = cli::execute_with(
-        ["better-fonts", "app", "patch"],
+        ["better-fonts", "patch"],
         &environment,
         &tools,
         &mut Vec::new(),
@@ -325,7 +404,7 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
         calls: Default::default(),
     };
     let error = cli::execute_with(
-        ["better-fonts", "app", "patch", "--restart"],
+        ["better-fonts", "patch", "--restart"],
         &environment,
         &tools,
         &mut Vec::new(),

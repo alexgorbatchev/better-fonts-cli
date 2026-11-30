@@ -24,7 +24,7 @@ fn binary_handles_raw_version_help_relative_configuration_and_errors_once() {
     for mode in ["0", "1", "true", "yes"] {
         let output = run(directory.path(), &["--version"], mode);
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"0.1.0\n");
+        assert_eq!(output.stdout, b"1.6.0\n");
         assert!(output.stderr.is_empty());
         let output = run(directory.path(), &["--help"], mode);
         assert!(output.status.success());
@@ -37,7 +37,16 @@ fn binary_handles_raw_version_help_relative_configuration_and_errors_once() {
     }
     assert!(!directory.path().join("config").exists());
     let output = run(directory.path(), &["config", "path"], "1");
-    assert_eq!(output.stdout, b"~/config/better-fonts/config.toml\n");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "{}\n",
+            directory
+                .path()
+                .join("config/better-fonts/config.toml")
+                .display()
+        )
+    );
     let output = run(
         directory.path(),
         &["--config", "local.toml", "config", "init"],
@@ -75,16 +84,9 @@ fn binary_handles_raw_version_help_relative_configuration_and_errors_once() {
             .count(),
         1
     );
-    let output = run(directory.path(), &["app", "patch", "--font", ""], "1");
+    let output = run(directory.path(), &["patch", "--driver", "wrong"], "1");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    let output = run(directory.path(), &["self", "upgrade"], "1");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("unpublished")
-    );
 }
 
 #[test]
@@ -99,7 +101,16 @@ fn xdg_fallback_remains_home_dot_config_instead_of_platform_application_support(
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"~/.config/better-fonts/config.toml\n");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "{}\n",
+            directory
+                .path()
+                .join(".config/better-fonts/config.toml")
+                .display()
+        )
+    );
 }
 
 #[test]
@@ -134,7 +145,7 @@ fn skill_install_help_and_existing_completion_work() {
 
     let completion = std::process::Command::new(binary)
         .env("AGENT", "0")
-        .args(["completion", "script", "bash"])
+        .args(["completion", "bash"])
         .output()
         .unwrap();
     assert!(
@@ -146,5 +157,44 @@ fn skill_install_help_and_existing_completion_work() {
         String::from_utf8(completion.stdout)
             .unwrap()
             .contains("complete ")
+    );
+}
+
+#[test]
+fn upgrade_reports_a_current_version_from_the_configured_channel() {
+    use std::io::{Read, Write};
+    let directory = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let length = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /owner/repo/releases/tag/v1.6.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        String::from_utf8_lossy(&request[..length]).into_owned()
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_better-fonts"))
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| name == "LLVM_PROFILE_FILE"))
+        .env("HOME", directory.path())
+        .env("BETTER_FONTS_RUST_RELEASE_BASE_URL", base)
+        .env("BETTER_FONTS_RUST_RELEASE_OWNER", "owner")
+        .env("BETTER_FONTS_RUST_RELEASE_REPO", "repo")
+        .arg("upgrade")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Checking for latest release...\nbetter-fonts is already up to date (v1.6.0).\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .contains("/owner/repo/releases/latest")
     );
 }

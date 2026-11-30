@@ -7,6 +7,44 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const DEFAULT_FONT: &str = "Maple Mono Normal NF";
+const TEMPLATE: &str = r##"# Better Fonts CLI Configuration
+# Location: $XDG_CONFIG_HOME/better-fonts/config.toml (~/.config/better-fonts/config.toml)
+
+# Default font to apply across applications
+font = "Maple Mono Normal NF"
+
+# List of applications to patch by default.
+# Use ["*"] for all supported applications, or list specific app IDs (e.g. ["slack", "rekordbox", "telegram"]).
+apps = ["*"]
+
+# Automatically restart applications after patching or unpatching (default: true)
+restart = true
+
+# Per-application overrides (optional)
+# [apps_config.slack]
+# font = "JetBrains Mono"
+# restart = true
+
+# [apps_config.rekordbox]
+# font = "Maple Mono Normal NF"
+
+# User-defined custom applications (optional)
+# [[custom_apps]]
+# id = "custom-electron"
+# name = "Custom Electron"
+# path = "/Applications/CustomElectron.app"
+# driver = "electron"
+# process_name = "CustomElectron"
+# asar_path = "app.asar"
+# preload_path = "dist/preload.js"
+
+# [[custom_apps]]
+# id = "custom-native"
+# name = "Custom Native"
+# path = "/Applications/CustomNative.app"
+# driver = "native-hook"
+# process_name = "CustomNative"
+"##;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -78,8 +116,8 @@ impl Config {
             Err(e) => return Err(e.into()),
         }
         fs::create_dir_all(crate::parent(path))?;
-        let mut file = tempfile::NamedTempFile::new_in(crate::parent(path))?;
-        file.write_all(b"# better-fonts configuration\n# Per-app overrides: [apps_config.slack], font='JetBrains Mono', restart=false\nfont = 'Maple Mono Normal NF'\napps = ['*']\nrestart = true\n")?;
+        let mut file = new_file(crate::parent(path))?;
+        file.write_all(TEMPLATE.as_bytes())?;
         file.as_file().sync_all()?;
         match file.persist_noclobber(path) {
             Ok(_) => {}
@@ -90,7 +128,11 @@ impl Config {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         fs::create_dir_all(crate::parent(path))?;
-        let mut file = tempfile::NamedTempFile::new_in(crate::parent(path))?;
+        let mut file = new_file(crate::parent(path))?;
+        #[cfg(unix)]
+        if let Ok(existing) = fs::metadata(path) {
+            file.as_file().set_permissions(existing.permissions())?;
+        }
         file.write_all(
             toml::to_string_pretty(self)
                 .map_err(|e| invalid(e.to_string()))?
@@ -124,11 +166,37 @@ impl Config {
             .unwrap_or(self.restart)
     }
 }
+/// A temporary file that gets the permissions of an ordinary new file.
+fn new_file(directory: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".better-fonts-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(directory)
+}
+/// The configuration file. Releases before 1.6 used the platform directory
+/// (Application Support on macOS) when XDG_CONFIG_HOME was unset; a file there
+/// stays in use until one exists at the documented location.
 pub fn config_path() -> Result<PathBuf> {
-    Ok(base("XDG_CONFIG_HOME", || {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty());
+    let path = base("XDG_CONFIG_HOME", || {
         dirs::home_dir().map(|p| p.join(".config"))
     })?
-    .join("better-fonts/config.toml"))
+    .join("better-fonts/config.toml");
+    let platform = dirs::config_dir().filter(|_| xdg.is_none());
+    Ok(existing_config(path, platform))
+}
+fn existing_config(path: PathBuf, platform: Option<PathBuf>) -> PathBuf {
+    if path.exists() {
+        return path;
+    }
+    platform
+        .map(|directory| directory.join("better-fonts/config.toml"))
+        .filter(|earlier| earlier.is_file())
+        .unwrap_or(path)
 }
 pub fn cache_dir() -> Result<PathBuf> {
     Ok(base("XDG_CACHE_HOME", || {
@@ -142,4 +210,26 @@ fn base(name: &str, fallback: fn() -> Option<PathBuf>) -> Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(fallback)
         .ok_or_else(|| invalid(format!("cannot resolve {name} directory")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::existing_config;
+
+    #[test]
+    fn an_earlier_platform_configuration_is_used_until_the_documented_one_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let documented = directory.path().join(".config/better-fonts/config.toml");
+        let platform = directory.path().join("Application Support");
+        let earlier = platform.join("better-fonts/config.toml");
+        let select = || existing_config(documented.clone(), Some(platform.clone()));
+        assert_eq!(select(), documented);
+        std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        std::fs::write(&earlier, "").unwrap();
+        assert_eq!(select(), earlier);
+        assert_eq!(existing_config(documented.clone(), None), documented);
+        std::fs::create_dir_all(documented.parent().unwrap()).unwrap();
+        std::fs::write(&documented, "").unwrap();
+        assert_eq!(select(), documented);
+    }
 }

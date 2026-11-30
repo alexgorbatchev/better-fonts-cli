@@ -13,12 +13,9 @@ pub fn registry(config: &Config, applications: &Path, home: Option<&Path>) -> Re
         ("rekordbox", "Rekordbox", Driver::NativeHook, ""),
         ("engine-dj", "Engine DJ", Driver::NativeHook, ""),
         ("telegram", "Telegram", Driver::NativeHook, ""),
-        (
-            "chatgpt",
-            "ChatGPT",
-            Driver::Electron,
-            ".vite/build/preload.js",
-        ),
+        ("chatgpt", "ChatGPT", Driver::NativeHook, ""),
+        ("amp", "Amp", Driver::NativeHook, ""),
+        ("orca", "Orca", Driver::Electron, "out/preload/index.js"),
         (
             "claude",
             "Claude",
@@ -38,7 +35,7 @@ pub fn registry(config: &Config, applications: &Path, home: Option<&Path>) -> Re
             .find(|p| p.exists())
             .unwrap_or_else(|| applications.join("rekordbox 7/rekordbox.app"));
         }
-        if ["chatgpt", "claude"].contains(&id)
+        if ["chatgpt", "amp", "orca", "claude"].contains(&id)
             && !path.exists()
             && let Some(home) = home
         {
@@ -77,12 +74,6 @@ pub fn registry(config: &Config, applications: &Path, home: Option<&Path>) -> Re
     }
     for custom in &config.custom_apps {
         injection::strip("", &custom.id)?;
-        if apps
-            .iter()
-            .any(|app| app.id.eq_ignore_ascii_case(&custom.id))
-        {
-            return Err(invalid(format!("duplicate application ID: {}", custom.id)));
-        }
         let driver = custom.driver.parse()?;
         if custom.path.as_os_str().is_empty()
             || (driver == Driver::Electron && custom.preload_path.is_empty())
@@ -113,35 +104,36 @@ pub fn select(
     config: &Config,
     forced: Option<Driver>,
 ) -> Result<Vec<App>> {
-    let queries = if queries.is_empty() {
-        &config.apps
-    } else {
-        queries
-    };
     let mut selected = Vec::new();
+    if queries.is_empty() {
+        selected.extend(
+            registry
+                .iter()
+                .filter(|app| config.matches(&app.id) || config.matches(&app.name))
+                .cloned(),
+        );
+    }
     for query in queries {
         if ["*", "all"].contains(&query.trim().to_ascii_lowercase().as_str()) {
             selected.extend_from_slice(registry);
             continue;
         }
-        let matches: Vec<_> = registry
-            .iter()
-            .filter(|a| {
-                a.id.eq_ignore_ascii_case(query.trim())
-                    || a.name.eq_ignore_ascii_case(query.trim())
-                    || a.path
-                        .to_str()
-                        .is_some_and(|path| path.eq_ignore_ascii_case(query.trim()))
-            })
-            .collect();
-        if matches.len() > 1 {
-            return Err(invalid(format!("ambiguous application: {query}")));
-        }
-        if let Some(app) = matches.first() {
-            selected.push((*app).clone());
+        // Shell completion ends a bundle path with a separator.
+        let query = match query.trim_end_matches('/') {
+            "" => query.as_str(),
+            trimmed => trimmed,
+        };
+        if let Some(app) = registry.iter().find(|a| {
+            a.id.eq_ignore_ascii_case(query.trim())
+                || a.name.eq_ignore_ascii_case(query.trim())
+                || a.path
+                    .to_str()
+                    .is_some_and(|path| path.eq_ignore_ascii_case(query.trim()))
+        }) {
+            selected.push(app.clone());
             continue;
         }
-        let path = if query.ends_with(".app") {
+        let path = if query.ends_with(".app") || Path::new(query).is_absolute() {
             std::path::absolute(query)?
         } else {
             Path::new("/Applications").join(format!("{query}.app"))
@@ -163,22 +155,18 @@ pub fn select(
         } else {
             Driver::Electron
         });
+        // The standard archive wins over additional ones.
+        if archives.iter().any(|name| name == "app.asar") {
+            archives = vec!["app.asar".into()];
+        }
         if driver == Driver::Electron && archives.len() != 1 {
             return Err(invalid(
                 "arbitrary Electron app requires exactly one ASAR; configure custom_apps for other layouts",
             ));
         }
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let id = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect();
+        // Earlier releases marked patches with the lowercase bundle name.
+        let id = name.to_lowercase();
         selected.push(App {
             id,
             name: name.clone(),
