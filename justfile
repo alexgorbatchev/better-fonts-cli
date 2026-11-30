@@ -1,44 +1,36 @@
-# Default recipe: list available recipes
 default:
     @just --list
 
-# Build compiled binary strictly into bin/
-build:
-    @mkdir -p bin
-    go build -o bin/better-fonts ./cmd/better-fonts
-
-# Install binary to GOPATH bin
-install:
-    go install ./cmd/better-fonts
-
-# Run better-fonts CLI with arguments
-run *ARGS:
-    go run ./cmd/better-fonts {{ ARGS }}
-
-# Run all unit tests with race detector
-test:
-    go test -race ./...
-
-# Format Go code
-fmt:
-    go fmt ./...
-
-# Check module hygiene and run vet
-lint:
-    go mod tidy -diff
-    go vet ./...
-
-# Run static code analysis
-vet:
-    go vet ./...
-
-# Run all local checks
-check: lint test
-
-# Clean build outputs while preserving session-owned scratch
-clean:
-    rm -rf bin/ coverage.out
-
-# Download project dependencies for local development
+# Prepare development dependencies
 setup:
-    go mod download
+    rustup component add clippy rustfmt llvm-tools-preview
+    command -v cargo-llvm-cov >/dev/null || cargo install --locked cargo-llvm-cov
+    cargo fetch --locked
+
+run *args:
+    cargo run --bin better-fonts -- {{args}}
+
+run-ai *args:
+    AGENT=1 cargo run --bin better-fonts -- {{args}}
+
+fmt:
+    cargo fmt --package better-fonts-cli
+
+lint:
+    cargo fmt --package better-fonts-cli -- --check
+    cargo clippy --all-targets -- -D warnings
+
+test:
+    mkdir -p .tmp
+    cargo test --all-targets
+
+coverage:
+    mkdir -p .tmp
+    cargo llvm-cov --all-targets --fail-under-lines 90 --json --output-path .tmp/coverage-final.json
+
+check: lint test coverage
+
+build:
+    cargo build --release --bin better-fonts
+    mkdir -p bin
+    cp target/release/better-fonts bin/better-fonts

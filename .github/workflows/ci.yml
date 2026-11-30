@@ -1,48 +1,50 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  workflow_call:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-latest
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: 'go.mod'
+          components: clippy, rustfmt, llvm-tools-preview
 
-      - name: Check module hygiene
-        run: go mod tidy -diff
+      - uses: Swatinem/rust-cache@v2
 
       - uses: extractions/setup-just@v4
 
-      - name: Build
-        run: go build ./...
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
-      - name: Vet
-        run: go vet ./...
+      - name: Check
+        run: just check
 
-      - name: Test and verify the user cache is unchanged
+  native-assets:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile the font hook and launcher
         run: |
-          cache_root="${XDG_CACHE_HOME:-$HOME/Library/Caches}/better-fonts"
-          snapshot_cache() {
-            if [ -e "$cache_root" ]; then
-              find "$cache_root" -ls
-            fi
-          }
-          before="$(snapshot_cache)"
-          just test
-          after="$(snapshot_cache)"
-          if [ "$before" != "$after" ]; then
-            echo 'Tests modified the user font cache' >&2
-            exit 1
-          fi
+          clang -dynamiclib -framework CoreText -framework Foundation -framework WebKit \
+            -arch arm64 -arch x86_64 -o "$RUNNER_TEMP/libfonthook.dylib" assets/font_interpose.m
+          clang -O3 -arch arm64 -arch x86_64 -o "$RUNNER_TEMP/launcher" assets/wrapper_launcher.c

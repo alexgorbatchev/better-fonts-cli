@@ -1,14 +1,10 @@
-# Compiled binaries
 /bin/
-
-# Temporary and test artifacts
-.tmp/
-*.test
-*.out
-*.prof
-
-# IDE and OS files
+/target/
+/.tmp/
 .DS_Store
-.idea/
-.vscode/
-/.codegraph
+.pi-subagents/
+.codegraph/
+.cache/
+*.sqlite-wal
+*.sqlite-shm
+/.state/

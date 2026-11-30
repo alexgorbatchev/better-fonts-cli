@@ -1,48 +1,39 @@
 ---
-created_on: 2026-08-23 07:30
-last_modified: 2026-11-04 23:08
+created_on: 2026-10-14 11:57
+last_modified: 2026-11-30 14:00
 status: current
 ---
 
-# better-fonts-cli
+# better-fonts
 
-Go CLI tool for modular patching and unpatching of macOS Electron and Native applications with custom fonts.
+The final Go implementation is on the `go-legacy` branch.
 
 ## Commands
-- **Build Local Binary:** `just build` (compiles strictly to `bin/better-fonts`)
-- **Install Binary:** `just install` (`go install ./cmd/better-fonts`)
-- **Run CLI with Arguments:** `just run <args>` (`go run ./cmd/better-fonts <args>`)
-- **Upgrade CLI Binary:** `better-fonts upgrade`
-- **Run Tests:** `just test` (`go test -race ./...`)
-- **Run Linter / Static Analysis:** `just lint` (`go mod tidy -diff` && `go vet ./...`)
-- **Run Vet:** `just vet` (`go vet ./...`)
-- **Format Code:** `just fmt` (`go fmt ./...`)
-- **Run All Checks:** `just check` (`just lint`, then `just test`)
-- **Clean Artifacts:** `just clean` (`rm -rf bin/ coverage.out`); session-owned `.tmp/` directories are preserved.
 
-## Setup & Environment
-- **Prerequisites:** Go 1.26+, macOS, `clang` (for native CoreText dylib compilation), and `just`.
-- **Zero Node/NPM Dependency:** Both ASAR archive processing and Electron fuse flipping (`EnableEmbeddedAsarIntegrityValidation=off`) are implemented in pure native Go.
-- **Configuration Directory:** Follows XDG Base Directory specification (`$XDG_CONFIG_HOME/better-fonts/config.toml`, fallback `~/.config/better-fonts/config.toml`).
-- **Temporary Files:** Temporary file operations use `.tmp/` within the project root or user cache directory.
+- Prepare development dependencies: `just setup`.
+- Build: `just build` writes `bin/better-fonts`.
+- Run: `just run status`; agent mode: `just run-ai status`.
+- Format: `just fmt`; strict lint: `just lint`; tests: `just test`.
+- Full verification: `just check` includes at least 90% line coverage.
+- CI (`.github/workflows/ci.yml`) runs `just check` on Linux and compiles the native assets on macOS. Pushing a `v*` tag builds and publishes macOS archives named `better-fonts_<version>_darwin_<arch>.tar.gz` plus `checksums.txt`; `better-fonts upgrade` downloads them by these names.
 
-## Conventions
-- **Dual-Driver Architecture:**
-  - **`electron`**: In-memory ASAR modification (`internal/asar`), preload script injection, Electron integrity fuse disabling (`EnableEmbeddedAsarIntegrityValidation=off`), and ad-hoc codesigning.
-  - **`native-hook`**: Native Objective-C/C `DYLD_INTERPOSE` dynamic library injection (`internal/driver/native`), wrapper launcher compilation via `clang`, executable substitution (`<binary>.orig`), and ad-hoc codesigning.
-- **Unified Patch & Unpatch Commands:** `better-fonts patch [apps...]` and `better-fonts unpatch [apps...]` handle all configured apps, built-in apps, and arbitrary `.app` file paths seamlessly.
-- **XDG Base Directory Compliance:** User settings strictly resolve via `$XDG_CONFIG_HOME` with standard fallbacks.
-- **Version Flag Contract:** `--version` MUST return ONLY the raw version string (e.g. `1.0.0\n` or `dev\n`) without application name or labels. GoReleaser injects this via `-X main.version={{.Version}}`.
-- **Release Automation:** Releases are driven via `.goreleaser.yml` and triggered on version tags (`v*`) in `.github/workflows/release.yml`.
-- **Hermetic & Offline Unit Tests:** Unit tests (`just test`) MUST remain hermetic and deterministic using synthetic test fixtures in `t.TempDir()`.
-- **Atomic Operations & Backups:** Never modify production `.app` bundles destructively without preserving `.orig` or staging copies.
+## Contracts
 
-## Boundaries
-- **Always:** Run `just test` and `just lint` before finishing any task or committing changes.
-- **Always:** Place compiled binaries strictly into `bin/better-fonts` and keep `bin/` git-ignored.
-- **Always:** Use Cobra (`github.com/spf13/cobra`) for CLI commands and flag parsing.
-- **Never:** Commit compiled Go binaries, temporary directories (`.tmp/`), or `.DS_Store` files to git.
-- **Never:** Use heredocs in bash commands or scripts.
+- Consult applicable skills before edits. Update `skills/better-fonts/SKILL.md` and its references in the same change as command, argument, option, default, environment, output, or side-effect changes. Verify with the native command tree and update document metadata.
+- Any runtime-result change requires a corresponding test-file change and 90% line coverage; `scripts/` is excluded. Record red/green and genuinely disabled implementation failures followed by exact restoration.
+- Scope formatting to this package: `cargo fmt --package better-fonts-cli`. Shared dependencies outside this repository are pinned GitHub revisions.
+- Preserve all unknown ASAR JSON metadata, unpacked entries, links, empty directories, untouched file integrity, executable flags, permissions, and extended attributes. Recalculate the edited file's existing SHA256 integrity using its recorded block size.
+- Validate every Electron fuse occurrence before modifying any occurrence. Preserve universal binaries; integrity fuse v1 index 4 remains disabled on unpatch, matching the actual persisted archive operation.
+- Keep compiled native assets architecture matched to the application. The Objective-C CoreText hook and C Mach-O launcher require Apple SDK tooling and actual macOS acceptance checks. Linux orchestration tests do not establish CoreText or Gatekeeper acceptance.
+- Preserve CFBundleExecutable XML/binary plist behavior, `.bak` recovery, `.orig` launch targets, existing DYLD insertion libraries, private/system/icon font exclusions, and descriptor attributes.
+- Stage a complete adjacent bundle, preserve symlinks and extended attributes, compile and sign before publication, and restore the original on publication failure. Keep the adjacent app lock inode persistent so concurrent cache settings share one lock.
+- Propagate cancellation through native process groups. Report restart failures after publication with the committed error class and exit 6.
+- Keep raw version output and skill-pointer bytes stable; print returned errors once in main. Route human-facing paths through shared home folding. Keep absolute/native paths for filesystem and process operations.
+- Keep configurations, installed patches and command lines of the Go releases working: their config location, markers (`fonted-<id>-patch`, with the lowercase bundle name for unregistered apps), native hooks without a manifest, and flag forms.
+- Print real paths in JSON records and `config path`. Give created files the permissions of ordinary new files.
+- Keep the crate compiling on Windows and Linux; only macOS archives are released.
+- Keep binaries, temporary files, and evidence ignored. Preserve MIT attribution.
 
-## References
-- `README.md` — Project overview, installation, CLI usage, and configuration schema.
+## Verification boundaries
+
+Use synthetic archives and isolated app bundles under project `.tmp/`, with real filesystem locks and subprocess cancellation tests. Tests inject Apple tool invocations without modifying installed apps. A real macOS patch requires separate verification of rendering, architecture, launch, signing, restart, and unpatch behavior.
