@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -43,6 +44,7 @@ type PatchOptions struct {
 	Font        string
 	Restart     bool
 	DryRun      bool
+	NoBackup    bool
 	Runner      sysutil.Runner
 	TempBaseDir string
 }
@@ -142,7 +144,26 @@ func (a *App) Patch(opts PatchOptions) error {
 				cacheDir = filepath.Join(os.TempDir(), "better-fonts")
 			}
 		}
-		return native.PatchNativeApp(a.AppPath, opts.Font, opts.Restart, opts.DryRun, cacheDir, opts.Runner)
+		nativeOpts := native.PatchOptions{
+			Font: opts.Font, Restart: opts.Restart, DryRun: opts.DryRun,
+			CacheDir: cacheDir, Runner: opts.Runner, NoBackup: opts.NoBackup,
+		}
+		if !opts.NoBackup || opts.DryRun {
+			return native.PatchNativeApp(a.AppPath, nativeOpts)
+		}
+
+		runner := opts.Runner
+		if runner == nil {
+			runner = sysutil.DefaultRunner
+		}
+		binaryName, err := native.GetAppBinaryName(a.AppPath, runner)
+		if err != nil {
+			return err
+		}
+		nativeOpts.Restart = false
+		return replaceWithoutBackup(a.AppPath, binaryName, opts.Restart, runner, func(stagedApp string) error {
+			return native.PatchNativeApp(stagedApp, nativeOpts)
+		})
 	}
 
 	return a.applyTransformation(opts, func(oldPreload []byte) ([]byte, error) {
@@ -175,6 +196,12 @@ func (a *App) applyTransformation(opts PatchOptions, transform func([]byte) ([]b
 		return nil
 	}
 
+	if opts.NoBackup {
+		return replaceWithoutBackup(a.AppPath, a.ProcessName, opts.Restart, runner, func(stagedApp string) error {
+			return a.transformElectronApp(stagedApp, runner, opts.NoBackup, transform)
+		})
+	}
+
 	tempBase := opts.TempBaseDir
 	if tempBase == "" {
 		cacheDir, err := config.GetCacheDir()
@@ -199,34 +226,8 @@ func (a *App) applyTransformation(opts PatchOptions, transform func([]byte) ([]b
 		return fmt.Errorf("copying %s to workspace: %w", a.AppPath, err)
 	}
 
-	// Disable fuses if requested
-	if a.DisableFuses {
-		if err := sysutil.DisableIntegrityValidation(workAppPath, runner); err != nil {
-			return fmt.Errorf("disabling integrity validation: %w", err)
-		}
-	}
-
-	// Resolve asar file inside workspace
-	asarPath, err := a.ResolveAsarPath(workAppPath)
-	if err != nil {
-		return fmt.Errorf("resolving asar in workspace: %w", err)
-	}
-
-	// Patch the asar archive
-	tmpPatchedAsar := asarPath + ".tmp"
-	if err := asar.PatchAsarFile(asarPath, a.PreloadRelPath, tmpPatchedAsar, transform); err != nil {
-		return fmt.Errorf("patching asar archive %s: %w", asarPath, err)
-	}
-
-	if err := os.Rename(tmpPatchedAsar, asarPath); err != nil {
-		return fmt.Errorf("replacing asar with patched version: %w", err)
-	}
-
-	// Codesign the bundle
-	if a.NeedsCodesign {
-		if err := sysutil.Codesign(workAppPath, runner); err != nil {
-			return fmt.Errorf("codesigning patched app bundle: %w", err)
-		}
+	if err := a.transformElectronApp(workAppPath, runner, opts.NoBackup, transform); err != nil {
+		return err
 	}
 
 	// Quit app if restart is enabled
@@ -251,13 +252,122 @@ func (a *App) applyTransformation(opts PatchOptions, transform func([]byte) ([]b
 		}
 		return copyErr
 	}
-	_ = os.RemoveAll(backupPath)
+	cleanupErr := os.RemoveAll(backupPath)
 
-	// Launch app if restart is enabled
 	if opts.Restart && a.ProcessName != "" {
 		_ = sysutil.StartApp(a.ProcessName, runner)
 	}
+	if cleanupErr != nil {
+		return fmt.Errorf("installed patched app, but could not remove backup %s: %w", backupPath, cleanupErr)
+	}
+	return nil
+}
 
+func (a *App) transformElectronApp(workAppPath string, runner sysutil.Runner, requireStagedAsar bool, transform func([]byte) ([]byte, error)) error {
+	// Resolve asar file inside workspace
+	asarPath, err := a.ResolveAsarPath(workAppPath)
+	if err != nil {
+		return fmt.Errorf("resolving asar in workspace: %w", err)
+	}
+	if requireStagedAsar {
+		resolved, err := filepath.EvalSymlinks(asarPath)
+		if err != nil {
+			return fmt.Errorf("resolving staged ASAR archive: %w", err)
+		}
+		rel, err := filepath.Rel(workAppPath, resolved)
+		if err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("ASAR archive %s is outside the staged app bundle", asarPath)
+		}
+		asarPath = resolved
+	}
+
+	// Disable fuses if requested
+	if a.DisableFuses {
+		if err := sysutil.DisableIntegrityValidation(workAppPath, runner); err != nil {
+			return fmt.Errorf("disabling integrity validation: %w", err)
+		}
+	}
+
+	// Patch the asar archive
+	tmpPatchedAsar := asarPath + ".tmp"
+	if err := asar.PatchAsarFile(asarPath, a.PreloadRelPath, tmpPatchedAsar, transform); err != nil {
+		return fmt.Errorf("patching asar archive %s: %w", asarPath, err)
+	}
+
+	if err := os.Rename(tmpPatchedAsar, asarPath); err != nil {
+		return fmt.Errorf("replacing asar with patched version: %w", err)
+	}
+
+	// Codesign the bundle
+	if a.NeedsCodesign {
+		if err := sysutil.Codesign(workAppPath, runner); err != nil {
+			return fmt.Errorf("codesigning patched app bundle: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func replaceWithoutBackup(appPath, processName string, restart bool, runner sysutil.Runner, patch func(string) error) (err error) {
+	appPath, err = filepath.EvalSymlinks(appPath)
+	if err != nil {
+		return fmt.Errorf("resolving app bundle: %w", err)
+	}
+	original, err := os.Stat(appPath)
+	if err != nil {
+		return fmt.Errorf("checking app bundle: %w", err)
+	}
+
+	workDir, err := os.MkdirTemp(filepath.Dir(appPath), ".better-fonts-")
+	if err != nil {
+		return fmt.Errorf("creating staging directory beside %s: %w", appPath, err)
+	}
+	var preserveOriginal bool
+	defer func() {
+		if !preserveOriginal {
+			if cleanupErr := os.RemoveAll(workDir); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing staging directory %s: %w", workDir, cleanupErr))
+			}
+		}
+	}()
+
+	stagedApp := filepath.Join(workDir, filepath.Base(appPath))
+	if runtime.GOOS == "darwin" {
+		err = sysutil.DefaultRunner.Run("/usr/bin/ditto", appPath, stagedApp)
+	} else {
+		err = sysutil.CopyDir(appPath, stagedApp)
+	}
+	if err != nil {
+		return fmt.Errorf("copying app to staging directory: %w", err)
+	}
+	if err := patch(stagedApp); err != nil {
+		return err
+	}
+
+	if restart && processName != "" {
+		_ = sysutil.QuitApp(processName, runner)
+		defer sysutil.StartApp(processName, runner)
+	}
+
+	current, err := os.Stat(appPath)
+	if err != nil {
+		return fmt.Errorf("checking live app before installation: %w", err)
+	}
+	if !os.SameFile(original, current) {
+		return fmt.Errorf("%s was replaced while preparing the patch", appPath)
+	}
+
+	backupPath := filepath.Join(workDir, "original")
+	if err := os.Rename(appPath, backupPath); err != nil {
+		return fmt.Errorf("moving original app to staging directory: %w", err)
+	}
+	if err := os.Rename(stagedApp, appPath); err != nil {
+		if restoreErr := os.Rename(backupPath, appPath); restoreErr != nil {
+			preserveOriginal = true
+			return errors.Join(err, fmt.Errorf("restoring app failed, original preserved at %s: %w", backupPath, restoreErr))
+		}
+		return fmt.Errorf("installing patched app: %w", err)
+	}
 	return nil
 }
 

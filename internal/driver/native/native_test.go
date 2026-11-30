@@ -208,7 +208,7 @@ func TestPatchAndUnpatchNativeApp(t *testing.T) {
 	cacheDir := filepath.Join(tempDir, "cache")
 
 	// 1. Dry run test with nil runner
-	if err := PatchNativeApp(appPath, "Maple Mono Normal NF", false, true, cacheDir, nil); err != nil {
+	if err := PatchNativeApp(appPath, PatchOptions{Font: "Maple Mono Normal NF", CacheDir: cacheDir, DryRun: true}); err != nil {
 		t.Fatalf("PatchNativeApp dry run failed: %v", err)
 	}
 	if IsPatched(appPath, "SampleApp") {
@@ -216,7 +216,7 @@ func TestPatchAndUnpatchNativeApp(t *testing.T) {
 	}
 
 	// 2. Real Patch test with restart
-	err := PatchNativeApp(appPath, "Maple Mono Normal NF", true, false, cacheDir, sysutil.DefaultRunner)
+	err := PatchNativeApp(appPath, PatchOptions{Font: "Maple Mono Normal NF", CacheDir: cacheDir, Runner: sysutil.DefaultRunner, Restart: true})
 	if err != nil {
 		t.Fatalf("PatchNativeApp failed: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestPatchAndUnpatchNativeApp(t *testing.T) {
 
 	// Re-patching when .orig exists but .bak doesn't
 	_ = os.Remove(filepath.Join(macosDir, "SampleApp.bak"))
-	if err := PatchNativeApp(appPath, "Maple Mono Normal NF", false, false, cacheDir, sysutil.DefaultRunner); err != nil {
+	if err := PatchNativeApp(appPath, PatchOptions{Font: "Maple Mono Normal NF", CacheDir: cacheDir, Runner: sysutil.DefaultRunner}); err != nil {
 		t.Fatalf("Re-patching when .orig exists failed: %v", err)
 	}
 
@@ -294,7 +294,7 @@ func TestNative_EdgeCases(t *testing.T) {
 	}
 
 	// Missing app path
-	if err := PatchNativeApp(filepath.Join(tempDir, "Missing.app"), "Font", false, false, tempDir, sysutil.DefaultRunner); err == nil {
+	if err := PatchNativeApp(filepath.Join(tempDir, "Missing.app"), PatchOptions{Font: "Font", CacheDir: tempDir, Runner: sysutil.DefaultRunner}); err == nil {
 		t.Fatalf("expected error on missing app path")
 	}
 	if err := UnpatchNativeApp(filepath.Join(tempDir, "Missing.app"), false, false, sysutil.DefaultRunner); err == nil {
@@ -359,7 +359,7 @@ func TestNative_EdgeCases(t *testing.T) {
 	}
 
 	// PatchNativeApp and UnpatchNativeApp on empty app (binary name error)
-	if err := PatchNativeApp(emptyApp, "Font", false, false, tempDir, runner); err == nil {
+	if err := PatchNativeApp(emptyApp, PatchOptions{Font: "Font", CacheDir: tempDir, Runner: runner}); err == nil {
 		t.Fatalf("expected error when binary name fails in PatchNativeApp")
 	}
 	if err := UnpatchNativeApp(emptyApp, false, false, runner); err == nil {
@@ -371,7 +371,7 @@ func TestNative_EdgeCases(t *testing.T) {
 	permMacos := filepath.Join(permAppPath, "Contents", "MacOS")
 	_ = os.MkdirAll(permMacos, 0o555)
 	_ = os.WriteFile(filepath.Join(permMacos, "Bin"), []byte("bin"), 0o555)
-	if err := PatchNativeApp(permAppPath, "Font", false, false, tempDir, runner); err == nil {
+	if err := PatchNativeApp(permAppPath, PatchOptions{Font: "Font", CacheDir: tempDir, Runner: runner}); err == nil {
 		t.Fatalf("expected permission error in PatchNativeApp")
 	}
 	if err := UnpatchNativeApp(permAppPath, false, false, runner); err == nil {
@@ -384,7 +384,7 @@ func TestNative_EdgeCases(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(failAppPath, "Contents", "MacOS"), 0o755)
 	_ = os.WriteFile(filepath.Join(failAppPath, "Contents", "MacOS", "FailApp"), []byte("bin"), 0o755)
 	failRunner := &mockRunner{failNext: true}
-	if err := PatchNativeApp(failAppPath, "Font", false, false, tempDir, failRunner); err == nil {
+	if err := PatchNativeApp(failAppPath, PatchOptions{Font: "Font", CacheDir: tempDir, Runner: failRunner}); err == nil {
 		t.Fatalf("expected error when runner fails in PatchNativeApp")
 	}
 	if err := UnpatchNativeApp(failAppPath, false, false, failRunner); err == nil {
@@ -396,7 +396,7 @@ func TestNative_EdgeCases(t *testing.T) {
 	validAppPath := filepath.Join(tempDir, "ValidApp.app")
 	_ = os.MkdirAll(filepath.Join(validAppPath, "Contents", "MacOS"), 0o755)
 	_ = os.WriteFile(filepath.Join(validAppPath, "Contents", "MacOS", "ValidApp"), []byte("bin"), 0o755)
-	if err := PatchNativeApp(validAppPath, "Font", false, false, filepath.Join(tempDir, "badcache"), failBuildRunner); err == nil {
+	if err := PatchNativeApp(validAppPath, PatchOptions{Font: "Font", CacheDir: filepath.Join(tempDir, "badcache"), Runner: failBuildRunner}); err == nil {
 		t.Fatalf("expected error when BuildArtifacts fails during PatchNativeApp")
 	}
 
@@ -405,12 +405,12 @@ func TestNative_EdgeCases(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(badLauncherApp, "Contents", "MacOS", "BadBin"), 0o755)
 	_ = os.WriteFile(filepath.Join(badLauncherApp, "Contents", "Info.plist"), []byte("plist"), 0o644)
 	plutilBadRunner := &mockRunner{customOut: []byte("BadBin\n")}
-	_ = PatchNativeApp(badLauncherApp, "Font", false, false, tempDir, plutilBadRunner)
+	_ = PatchNativeApp(badLauncherApp, PatchOptions{Font: "Font", CacheDir: tempDir, Runner: plutilBadRunner})
 
 	// PatchNativeApp when dylib copy fails
 	badDylibApp := filepath.Join(tempDir, "BadDylib.app")
 	badDylibMacos := filepath.Join(badDylibApp, "Contents", "MacOS")
 	_ = os.MkdirAll(filepath.Join(badDylibMacos, "libfonthook.dylib"), 0o755) // directory, cannot overwrite with file
 	_ = os.WriteFile(filepath.Join(badDylibMacos, "BadDylib"), []byte("bin"), 0o755)
-	_ = PatchNativeApp(badDylibApp, "Font", false, false, tempDir, runner)
+	_ = PatchNativeApp(badDylibApp, PatchOptions{Font: "Font", CacheDir: tempDir, Runner: runner})
 }

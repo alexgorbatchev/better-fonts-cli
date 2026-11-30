@@ -241,9 +241,12 @@ Flags specific to the `patch` command:
 | `--driver` | | *(auto-detected)* | Override driver (`electron` or `native-hook`) |
 | `--restart` | | `true` | Restart application after patching |
 | `--no-restart` | | `false` | Prevent application restart after patching |
+| `--no-backup` | | `false` | Discard backup copies after a successful patch |
 | `--dry-run` | | `false` | Simulate actions without modifying disk files |
 
 Target applications are passed as positional arguments (e.g. `better-fonts patch slack rekordbox`), or default to all configured applications when omitted.
+
+Run `better-fonts patch all --no-backup` to patch every installed app that Better Fonts knows about. This mode needs write access to the app's parent directory to prepare the patch beside the app. Native apps keep the original executable under the `.orig` name for launch and unpatch. The extra `.bak` is removed when re-patching a native app with this option.
 
 ### Command Flags (`unpatch`)
 

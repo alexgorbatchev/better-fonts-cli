@@ -82,7 +82,7 @@ func TestPatchAndUnpatchCommands_DryRun(t *testing.T) {
 	buf.Reset()
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
-	cmd.SetArgs([]string{"patch", "--config", configPath, "--dry-run", "*"})
+	cmd.SetArgs([]string{"patch", "--config", configPath, "--dry-run", "--no-backup", "*"})
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("patch * failed: %v", err)
@@ -423,8 +423,8 @@ func TestFlagScopingAndAppRemoval(t *testing.T) {
 		t.Fatalf("expected --app to be removed from root flags, found: %v", flag.Name)
 	}
 
-	// 2. Execution flags (--font, --driver, --restart, --dry-run) must NOT be root persistent flags
-	for _, name := range []string{"font", "driver", "restart", "no-restart", "dry-run"} {
+	// 2. Execution flags must NOT be root persistent flags
+	for _, name := range []string{"font", "driver", "restart", "no-restart", "dry-run", "no-backup"} {
 		if flag := rootCmd.PersistentFlags().Lookup(name); flag != nil {
 			t.Errorf("expected flag %q NOT to be a root persistent flag", name)
 		}
@@ -435,7 +435,7 @@ func TestFlagScopingAndAppRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to find patch command: %v", err)
 	}
-	for _, name := range []string{"font", "driver", "restart", "no-restart", "dry-run"} {
+	for _, name := range []string{"font", "driver", "restart", "no-restart", "dry-run", "no-backup"} {
 		if flag := patchCmd.Flags().Lookup(name); flag == nil {
 			t.Errorf("expected local flag %q on patch command", name)
 		}
@@ -454,11 +454,10 @@ func TestFlagScopingAndAppRemoval(t *testing.T) {
 			t.Errorf("expected local flag %q on unpatch command", name)
 		}
 	}
-	if flag := unpatchCmd.Flags().Lookup("font"); flag != nil {
-		t.Errorf("expected --font NOT to exist on unpatch command")
-	}
-	if flag := unpatchCmd.Flags().Lookup("app"); flag != nil {
-		t.Errorf("expected --app NOT to exist on unpatch command")
+	for _, name := range []string{"font", "app", "no-backup"} {
+		if flag := unpatchCmd.Flags().Lookup(name); flag != nil {
+			t.Errorf("expected flag %q NOT to exist on unpatch command", name)
+		}
 	}
 
 	// 5. status command must NOT have execution flags
@@ -466,7 +465,7 @@ func TestFlagScopingAndAppRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to find status command: %v", err)
 	}
-	for _, name := range []string{"font", "driver", "restart", "dry-run", "app"} {
+	for _, name := range []string{"font", "driver", "restart", "dry-run", "app", "no-backup"} {
 		if flag := statusCmd.Flags().Lookup(name); flag != nil {
 			t.Errorf("expected flag %q NOT to exist on status command", name)
 		}

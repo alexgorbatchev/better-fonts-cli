@@ -29,6 +29,7 @@ type PatchFlags struct {
 	Restart   bool
 	NoRestart bool
 	DryRun    bool
+	NoBackup  bool
 }
 
 // UnpatchFlags represents flags specific to the unpatch command.
@@ -111,7 +112,7 @@ func BuildTechCatalog() cobrahelptree.TechCatalog {
 			Args: []cobrahelptree.ArgSpec{
 				{
 					Name:        "[apps...]",
-					Description: "Application name(s), bundle ID(s), or .app bundle paths to patch. If omitted, all configured apps are patched.",
+					Description: "App names, IDs, or .app paths. Use all for every supported app. Omit for configured apps.",
 				},
 			},
 			AutoBackup: true,
@@ -322,10 +323,11 @@ arbitrary macOS application path (e.g. 'better-fonts patch /Applications/SomeApp
 				}
 
 				opts := app.PatchOptions{
-					Font:    font,
-					Restart: restart,
-					DryRun:  flags.DryRun,
-					Runner:  sysutil.DefaultRunner,
+					Font:     font,
+					Restart:  restart,
+					DryRun:   flags.DryRun,
+					NoBackup: flags.NoBackup,
+					Runner:   sysutil.DefaultRunner,
 				}
 
 				if err := target.Patch(opts); err != nil {
@@ -345,6 +347,7 @@ arbitrary macOS application path (e.g. 'better-fonts patch /Applications/SomeApp
 	cmd.Flags().BoolVar(&flags.Restart, "restart", true, "restart application after patching")
 	cmd.Flags().BoolVar(&flags.NoRestart, "no-restart", false, "do not restart application after patching")
 	cmd.Flags().BoolVar(&flags.DryRun, "dry-run", false, "simulate actions without modifying application files")
+	cmd.Flags().BoolVar(&flags.NoBackup, "no-backup", false, "discard backup copies after a successful patch")
 
 	return cmd
 }

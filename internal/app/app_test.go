@@ -516,6 +516,7 @@ func TestAppPatchAndUnpatchElectron(t *testing.T) {
 
 	// 4. Re-patch with different font
 	opts.Font = "JetBrains Mono"
+	opts.NoBackup = true
 	if err := testApp.Patch(opts); err != nil {
 		t.Fatalf("Re-patch failed: %v", err)
 	}
@@ -523,6 +524,12 @@ func TestAppPatchAndUnpatchElectron(t *testing.T) {
 	if st.CurrentFont != "JetBrains Mono" {
 		t.Fatalf("expected font to be %q, got %q", "JetBrains Mono", st.CurrentFont)
 	}
+	for _, pattern := range []string{appPath + ".backup-*", filepath.Join(tempDir, ".better-fonts-*")} {
+		if backups, err := filepath.Glob(pattern); err != nil || len(backups) != 0 {
+			t.Fatalf("no-backup patch left backups: %v, err = %v", backups, err)
+		}
+	}
+	opts.NoBackup = false
 
 	// 5. Unpatch dry run
 	opts.DryRun = true
@@ -562,6 +569,99 @@ func TestAppPatchAndUnpatchElectron(t *testing.T) {
 	opts.TempBaseDir = ""
 	if err := testApp.Patch(opts); err != nil {
 		t.Fatalf("Patch with empty TempBaseDir failed: %v", err)
+	}
+}
+
+func TestPatchNativeWithoutBackup(t *testing.T) {
+	tempDir := t.TempDir()
+	appPath := filepath.Join(tempDir, "Test.app")
+	macosDir := filepath.Join(appPath, "Contents", "MacOS")
+	if err := os.MkdirAll(macosDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(macosDir, "Test")
+	const original = "original executable"
+	if err := os.WriteFile(binary, []byte(original), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mock := &mockRunner{}
+	opts := PatchOptions{Font: "Test Font", Runner: mock, TempBaseDir: filepath.Join(tempDir, "cache")}
+	dylib, launcher, err := native.BuildArtifacts(opts.Font, opts.TempBaseDir, mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dylib, launcher} {
+		if err := os.WriteFile(path, []byte("test artifact"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := App{AppPath: appPath, Driver: DriverNativeHook, BinaryName: "Test"}
+	if err := a.Patch(opts); err != nil {
+		t.Fatal(err)
+	}
+	backup := binary + ".bak"
+
+	opts.NoBackup = true
+	opts.DryRun = true
+	if err := a.Patch(opts); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(backup); err != nil || string(data) != original {
+		t.Fatalf("dry run modified the backup: %q, %v", data, err)
+	}
+
+	opts.DryRun = false
+	mock.failNext = true
+	if err := a.Patch(opts); err == nil || !strings.Contains(err.Error(), "codesigning") {
+		t.Fatalf("expected signing failure, got %v", err)
+	}
+	if data, err := os.ReadFile(backup); err != nil || string(data) != original {
+		t.Fatalf("failed patch modified the live backup: %q, %v", data, err)
+	}
+
+	mock.failNext = false
+	for range 2 {
+		if err := a.Patch(opts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+			t.Fatalf("no-backup patch left the redundant executable: %v", err)
+		}
+		if data, err := os.ReadFile(binary + ".orig"); err != nil || string(data) != original {
+			t.Fatalf("launcher lost the original executable: %q, %v", data, err)
+		}
+	}
+	if err := a.Unpatch(opts); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(binary); err != nil || string(data) != original {
+		t.Fatalf("unpatch did not restore the original executable: %q, %v", data, err)
+	}
+	if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
+		t.Fatalf("patch left staging directories: %v, %v", stage, err)
+	}
+}
+
+func TestReplaceWithoutBackupRestoresOriginalOnInstallFailure(t *testing.T) {
+	tempDir := t.TempDir()
+	appPath := filepath.Join(tempDir, "Test.app")
+	if err := os.Mkdir(appPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(appPath, "original")
+	if err := os.WriteFile(original, []byte("original bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := replaceWithoutBackup(appPath, "", false, &mockRunner{}, os.RemoveAll)
+	if err == nil || !strings.Contains(err.Error(), "installing patched app") {
+		t.Fatalf("expected install failure, got %v", err)
+	}
+	if got, err := os.ReadFile(original); err != nil || string(got) != "original bundle" {
+		t.Fatalf("rollback lost the original bundle: %q, %v", got, err)
+	}
+	if stage, err := filepath.Glob(filepath.Join(tempDir, ".better-fonts-*")); err != nil || len(stage) != 0 {
+		t.Fatalf("rollback left staging directories: %v, %v", stage, err)
 	}
 }
 

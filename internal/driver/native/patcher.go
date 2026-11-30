@@ -90,8 +90,19 @@ func CheckWritePermission(macosDir string) error {
 	return nil
 }
 
+// PatchOptions controls how the native font hook is installed.
+type PatchOptions struct {
+	Font     string
+	CacheDir string
+	Runner   sysutil.Runner
+	Restart  bool
+	DryRun   bool
+	NoBackup bool
+}
+
 // PatchNativeApp applies the native CoreText DYLD_INTERPOSE font hook to an application.
-func PatchNativeApp(appPath string, targetFont string, restart bool, dryRun bool, cacheDir string, r sysutil.Runner) error {
+func PatchNativeApp(appPath string, opts PatchOptions) error {
+	r := opts.Runner
 	if r == nil {
 		r = sysutil.DefaultRunner
 	}
@@ -111,7 +122,7 @@ func PatchNativeApp(appPath string, targetFont string, restart bool, dryRun bool
 	origBinaryPath := filepath.Join(macosDir, binaryName+".orig")
 	dylibPath := filepath.Join(macosDir, "libfonthook.dylib")
 
-	if dryRun {
+	if opts.DryRun {
 		return nil
 	}
 
@@ -120,7 +131,7 @@ func PatchNativeApp(appPath string, targetFont string, restart bool, dryRun bool
 	}
 
 	// Quit app if running and restart is requested
-	if restart {
+	if opts.Restart {
 		_ = sysutil.QuitApp(binaryName, r)
 	}
 
@@ -143,8 +154,14 @@ func PatchNativeApp(appPath string, targetFont string, restart bool, dryRun bool
 	}
 	_ = os.Chmod(origBinaryPath, 0o755)
 
+	if opts.NoBackup {
+		if err := os.Remove(backupBinaryPath); err != nil {
+			return fmt.Errorf("removing redundant executable backup: %w", err)
+		}
+	}
+
 	// 3. Compile dylib and launcher
-	compiledDylib, compiledLauncher, err := BuildArtifacts(targetFont, cacheDir, r)
+	compiledDylib, compiledLauncher, err := BuildArtifacts(opts.Font, opts.CacheDir, r)
 	if err != nil {
 		return fmt.Errorf("compiling native font hook artifacts: %w", err)
 	}
@@ -167,7 +184,7 @@ func PatchNativeApp(appPath string, targetFont string, restart bool, dryRun bool
 	}
 
 	// 7. Restart app if requested
-	if restart {
+	if opts.Restart {
 		_ = sysutil.StartApp(binaryName, r)
 	}
 
