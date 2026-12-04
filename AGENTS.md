@@ -20,7 +20,7 @@ The final Go implementation is on the `go-legacy` branch.
 ## Contracts
 
 - Consult applicable skills before edits. Update `skills/better-fonts/SKILL.md` and its references in the same change as command, argument, option, default, environment, output, or side-effect changes. Verify with the native command tree and update document metadata.
-- Any runtime-result change requires a corresponding test-file change and 90% line coverage; `scripts/` is excluded. Record red/green and genuinely disabled implementation failures followed by exact restoration.
+- For executable behavior changes, add or update meaningful behavioral tests and apply the coverage scope and metrics in the `programming` skill. Record red/green and genuinely disabled implementation failures followed by exact restoration.
 - Scope formatting to this package: `cargo fmt --package better-fonts-cli`. Shared dependencies outside this repository are pinned GitHub revisions.
 - Preserve all unknown ASAR JSON metadata, unpacked entries, links, empty directories, untouched file integrity, executable flags, permissions, and extended attributes. Recalculate the edited file's existing SHA256 integrity using its recorded block size.
 - Validate every Electron fuse occurrence before modifying any occurrence. Preserve universal binaries; integrity fuse v1 index 4 remains disabled on unpatch, matching the actual persisted archive operation.
