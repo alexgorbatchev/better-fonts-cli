@@ -9,23 +9,18 @@ fn operational_documents_cover_the_native_command_tree_and_printed_skill_locatio
     assert!(INSTALL_TEXT.contains("--skill better-fonts\n"));
     assert!(INSTALL_TEXT.contains("/skills/better-fonts\n"));
     let mut text = skill;
-    for file in [
-        "commands.md",
-        "configuration.md",
-        "operations.md",
-        "help.md",
-    ] {
+    for file in ["commands.md", "configuration.md", "operations.md"] {
         text.push_str(&std::fs::read_to_string(folder.join("references").join(file)).unwrap());
     }
     let omissions =
         cli_command_kit::skill_omissions(&cli::command(Mode::Agent), &cli::help_options(), &text);
     assert!(omissions.is_empty(), "{}", omissions.join("\n"));
-    let queries = std::fs::read_to_string(folder.join("references/help.md")).unwrap();
-    for line in queries
-        .lines()
-        .filter(|line| line.starts_with("- `better-fonts "))
-    {
-        let command = line.trim_start_matches("- `").trim_end_matches('`');
+    for command in [
+        "better-fonts help",
+        "better-fonts help patch",
+        "better-fonts help config show",
+        "better-fonts config help show",
+    ] {
         for mode in [Mode::Human, Mode::Agent] {
             let error = cli::command(mode)
                 .try_get_matches_from(command.split_whitespace())

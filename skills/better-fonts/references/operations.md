@@ -1,27 +1,23 @@
 ---
 created_on: 2026-10-14 11:57
-last_modified: 2026-11-30 14:00
+last_modified: 2026-12-16 05:38
 status: current
 ---
 
 ## Bundle mutation
 
-Use macOS with the selected font installed and writable target bundle parent. Native hooks need Apple clang/lipo and CoreText/Foundation/WebKit SDKs. They also add the font stylesheet to WKWebView content. Both drivers use codesign for ad-hoc signing; restart invokes osascript to quit, then open -a after replacement.
+Requires macOS, the selected font installed, and a writable bundle parent. Native hooks also need Apple clang/lipo and the CoreText/Foundation/WebKit SDKs. Both drivers ad-hoc sign with codesign; restart quits the app with osascript and reopens it with `open -a` after replacement.
 
-Electron edits the configured packed preload, preserving other file bytes, unknown archive metadata, unpacked entries, links, empty directories, executable flags, permissions, and extended attributes. It recalculates the edited file's existing SHA256 integrity. Font CSS excludes icon elements and preserves Anthropic icon fonts. Existing persisted Go injection blocks are recognized for removal/replacement. Unpatch retains disabled Electron embedded-ASAR validation.
+Electron rewrites only the configured packed preload inside the ASAR and keeps everything else intact. Unpatch also removes injection blocks written by the Go releases and leaves embedded-ASAR validation disabled.
 
-Native hooks select CFBundleExecutable from XML/binary plist or require one unambiguous executable. They preserve original executable .bak and .orig files, compile architecture-matched hook/launcher artifacts, and store the configured font beside them. The launcher executes .orig and preserves other DYLD inserted libraries. Native unpatch restores .bak, falling back to .orig, removes hook/launcher metadata, and retains .bak. `--no-backup` removes .bak after patching; .orig stays, because the launcher runs it and unpatch restores it. Native patches from earlier releases have no metadata: the font is reported when it belongs to the Maple Mono family, otherwise as null.
+Native hooks keep `.bak` and `.orig` copies of the original executable; the launcher runs `.orig`. Unpatch restores `.bak`, falling back to `.orig`, and keeps `.bak`. `--no-backup` removes `.bak` after patching but keeps `.orig`. Native patches from older releases carry no metadata, so status reports their font only when it is in the Maple Mono family, otherwise null.
 
-Compilation cache keys include font, architectures, and hook/launcher sources. Complete cached artifacts avoid compilation. App bundle replacements hold a persistent adjacent lock, copy the whole bundle into an adjacent stage, sign before quitting, and publish by renaming. A bundle that another program replaced meanwhile is left alone. An app that was quit is started again even when publication failed. Failure before publication preserves the original. Publication failure attempts restoration; a failed restoration reports the retained original's path. Restart or backup cleanup failure after replacement returns exit 6. Separate app selections may already be committed when another app fails.
+Each replacement copies the whole bundle to an adjacent stage under a persistent adjacent lock, signs it before quitting the app, and publishes by rename. A bundle that another program replaced meanwhile is left alone. A quit app is started again even when publication fails. Failure before publication leaves the original; a failed publication attempts restoration and reports the retained original's path if that fails too. Restart or backup-cleanup failure after replacement returns exit 6. With several apps selected, earlier apps may already be committed when a later one fails.
 
-Dry-run resolves and inspects app status, with no compilation or bundle mutation; it may initialize absent configuration. Missing registered apps produce not-installed records; unknown explicit app selections fail. Cancellation kills in-flight subprocess groups and stops subsequent work. A cancellation after replacement can still accompany a committed error.
+Dry-run inspects without compiling or mutating bundles, but may create an absent configuration file. Missing registered apps produce not-installed records; unknown explicit targets fail. Cancellation kills in-flight subprocess groups; one arriving after replacement can still accompany a committed error.
 
 ## Outputs
 
-Agent list records contain `app`, `id`, `driver`, `path`. Status adds `installed`, `patched`, `font` (string or null), or `error` instead of `patched` and `font` when the app cannot be inspected; status still exits 0. Successful mutation records contain `app`, `state` (patched/unpatched/dry-run), `path`, `font`, `restart`. Missing installed targets emit `app`, `state` (not-installed), `path`. Records are newline-delimited JSON on stdout; their paths are real paths.
+`AGENT=1` writes newline-delimited JSON on stdout with real paths. List records: `app`, `id`, `driver`, `path`. Status adds `installed`, `patched`, `font` (string or null), or `error` in place of `patched` and `font` when an app cannot be inspected; status still exits 0. Mutation records: `app`, `state` (patched, unpatched or dry-run), `path`, `font`, `restart`. Missing targets: `app`, `state` (not-installed), `path`.
 
-Human status and list print a table; mutations print one line before and one after each app. Config path prints the path, init what it did, and show the file contents. Version prints its raw value; completion prints a shell script; skill prints the exact offline pointer. Failures return through main once on stderr. Runtime errors have ERR prefix; parse errors use native parser diagnostics. upgrade prints whether a version was installed.
-
-Use exit 0 for success, 1 for filesystem/native tool/configuration/release failures, 2 for invalid command arguments, 6 for an already committed mutation with subsequent failure, and 130 for cancellation.
-
-CoreText rendering and macOS launch/signature acceptance are runtime verification boundaries; Linux fixture tests cover archive and orchestration behavior.
+Human output prints tables for status and list and one line before and after each mutated app, folding home paths to `~`. Errors go to stderr once; runtime errors start with `ERR`.

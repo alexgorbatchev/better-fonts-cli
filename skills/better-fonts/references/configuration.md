@@ -1,12 +1,12 @@
 ---
 created_on: 2026-10-14 11:57
-last_modified: 2026-11-30 14:00
+last_modified: 2026-12-16 05:38
 status: current
 ---
 
 Resolve configuration as `$XDG_CONFIG_HOME/better-fonts/config.toml`, otherwise `~/.config/better-fonts/config.toml`. When that file is missing and XDG_CONFIG_HOME is unset, an existing `~/Library/Application Support/better-fonts/config.toml` from earlier macOS releases is used. Resolve build/process cache as `$XDG_CACHE_HOME/better-fonts`, otherwise `~/.cache/better-fonts`. Empty XDG variables select the fallback. `HOME` supplies the platform home resolution. CLI `--config` overrides the configuration path.
 
-Set `AGENT=1`, `true`, or `yes` for app NDJSON records; unset, 0, or other values select human output. Human text folds home paths to `~`; JSON records and `config path` print real paths.
+Set `AGENT=1`, `true`, or `yes` for app NDJSON records; unset, 0, or other values select human output.
 
 Global TOML fields:
 

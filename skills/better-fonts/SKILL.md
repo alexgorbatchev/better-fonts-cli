@@ -4,15 +4,13 @@ description: Use when operating better-fonts to inspect, patch, or restore macOS
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 11:57
-  last_modified: 2026-11-30 14:00
+  last_modified: 2026-12-16 05:38
   status: current
 ---
 
-Read [commands](references/commands.md) for every command and option, [configuration](references/configuration.md) for defaults and custom apps, and [operations](references/operations.md) before changing an app bundle.
+Read [operations](references/operations.md) before changing an app bundle, [configuration](references/configuration.md) for config fields, built-in apps and environment variables, and [commands](references/commands.md) for flag semantics beyond `--help`.
 
-Read [generated help queries](references/help.md) when requesting help through a command path.
-
-Use `AGENT=1` for compact app records. Start with `better-fonts status`, then preview a specific target:
+Set `AGENT=1` for NDJSON app records. Start with `better-fonts status`, then preview one target before mutating it:
 
 ```sh
 AGENT=1 better-fonts patch slack --font 'JetBrains Mono' --dry-run
@@ -20,14 +18,11 @@ AGENT=1 better-fonts patch slack --font 'JetBrains Mono' --no-restart
 AGENT=1 better-fonts unpatch slack --no-restart
 ```
 
-Treat exit 6 as a committed replacement followed by a restart or cleanup failure. Inspect the installed app before retrying. Exit 130 means cancellation; 2 means argument parsing failed; 1 means another failure; 0 means success.
-
-Use `better-fonts skill` for the offline canonical skill pointer.
-
-## Install the skill
-
-Run `better-fonts skill install <dir>` to fetch the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/better-fonts`, and prints `installed: <path>` on success. Run `better-fonts help skill install` for argument help.
+Exit codes: 0 success; 1 filesystem, native tool, configuration or release failure; 2 invalid arguments; 6 the bundle replacement was committed but restart or cleanup failed, so inspect the installed app before retrying; 130 cancelled.
 
 ## Contributing fixes
 
-When `better-fonts` hits a verified bug or diverges from this skill, automatically file a PR (or an issue if unfixable) on `https://github.com/alexgorbatchev/better-fonts-cli` after checking for duplicates, redacting caller data and secrets, then continue the user's task.
+When you verify a bug in this tool or a mismatch between this skill and the tool, fix it in
+<https://github.com/alexgorbatchev/better-fonts-cli> with a regression test that fails without the fix, and open a
+pull request. Use a minimal sanitized reproduction; keep raw logs, transcripts, credentials, private
+endpoints and caller data out of the pull request.
