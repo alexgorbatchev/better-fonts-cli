@@ -47,7 +47,7 @@ Other bundles can be patched by path or declared as custom apps.
 # Prerequisites
 
 - macOS and an installed target application for bundle mutation.
-- [Apple Command Line Tools](https://developer.apple.com/xcode/resources/) providing `clang` and `lipo` for native hooks, plus macOS `codesign`; restarting uses `osascript` and `open`.
+- [Apple Command Line Tools](https://developer.apple.com/xcode/resources/) providing `clang` and `lipo` for native hooks, plus macOS `codesign`; restarting uses `osascript`, `pgrep`, and `open`.
 - The requested font installed on the Mac.
 
 # Installation

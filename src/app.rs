@@ -248,8 +248,8 @@ impl App {
                 ],
                 token,
             )?;
-            // The application leaves after it has answered the request.
-            runner.settle(token);
+            // Wait for the application process to actually exit before replacing the bundle.
+            runner.settle(&self.process_name, token)?;
         }
         let published = transaction::replace(&original, &staged, &identity, token);
         if matches!(published, Err(Error::Cancelled)) || !options.restart {

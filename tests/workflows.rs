@@ -795,3 +795,375 @@ fn electron_patch_handles_esm_cjs_extensionless_same_file_and_missing_or_invalid
         assert!(app.status().is_err());
     }
 }
+
+#[test]
+fn restart_waits_for_process_exit_before_replacing_bundle_and_reopening() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SlowExitRunner {
+        app_path: PathBuf,
+        preload_path: String,
+        app_id: String,
+        expect_patched_while_running: bool,
+        running_polls: usize,
+        polls_seen: AtomicUsize,
+        events: Mutex<Vec<String>>,
+    }
+    impl Runner for SlowExitRunner {
+        fn output(
+            &self,
+            program: &OsStr,
+            args: &[OsString],
+            _: &CancellationToken,
+        ) -> Result<Vec<u8>> {
+            let name = program.to_str().unwrap();
+            let mut events = self.events.lock().unwrap();
+            if name == "pgrep" {
+                let poll = self.polls_seen.fetch_add(1, Ordering::SeqCst);
+                let expected = [
+                    OsString::from("-x"),
+                    OsString::from("--"),
+                    OsString::from("Claude"),
+                ];
+                assert_eq!(args, &expected, "unexpected pgrep args: {args:?}");
+                // The bundle on disk must not be replaced while the app is still shutting down.
+                let mut archive =
+                    Archive::open(&self.app_path.join("Contents/Resources/app.asar")).unwrap();
+                let preload =
+                    String::from_utf8(archive.extract(&self.preload_path).unwrap()).unwrap();
+                let is_patched = better_fonts_cli::injection::detect(&preload, &self.app_id)
+                    .unwrap()
+                    .is_some();
+                assert_eq!(
+                    is_patched, self.expect_patched_while_running,
+                    "bundle was replaced before process exited (poll {poll})"
+                );
+                if poll < self.running_polls {
+                    events.push(format!("pgrep:running:{poll}"));
+                    return Ok(b"4242\n".to_vec());
+                }
+                events.push(format!("pgrep:exited:{poll}"));
+                return Err(Error::Process {
+                    program: "pgrep".into(),
+                    message: "exit status: 1: ".into(),
+                });
+            }
+            events.push(name.into());
+            Ok(Vec::new())
+        }
+    }
+
+    let dir = temp();
+    let app = electron_with_files(
+        dir.path(),
+        "claude",
+        "preload.js",
+        &[("preload.js", b"console.log('orig');\n", false)],
+    );
+    let cache = dir.path().join("cache");
+    let token = CancellationToken::new();
+
+    // Patch: simulate graceful shutdown spanning 20 polls (>500ms at 50ms/poll).
+    let runner = SlowExitRunner {
+        app_path: app.path.clone(),
+        preload_path: app.preload_path.clone(),
+        app_id: app.id.clone(),
+        expect_patched_while_running: false,
+        running_polls: 20,
+        polls_seen: AtomicUsize::new(0),
+        events: Mutex::new(Vec::new()),
+    };
+    app.apply(
+        &Apply {
+            font: "Maple Mono",
+            patch: true,
+            restart: true,
+            dry_run: false,
+            no_backup: false,
+            cache: &cache,
+        },
+        &runner,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(runner.polls_seen.load(Ordering::SeqCst), 21);
+    let events = runner.events.lock().unwrap();
+    let quit_pos = events.iter().position(|e| e == "osascript").unwrap();
+    let exited_pos = events.iter().position(|e| e == "pgrep:exited:20").unwrap();
+    let open_pos = events.iter().position(|e| e == "open").unwrap();
+    assert!(quit_pos < exited_pos && exited_pos < open_pos, "{events:?}");
+    assert!(app.status().unwrap().patched);
+
+    // Unpatch shares the same quit-and-settle path.
+    let unpatch_runner = SlowExitRunner {
+        app_path: app.path.clone(),
+        preload_path: app.preload_path.clone(),
+        app_id: app.id.clone(),
+        expect_patched_while_running: true,
+        running_polls: 15,
+        polls_seen: AtomicUsize::new(0),
+        events: Mutex::new(Vec::new()),
+    };
+    app.apply(
+        &Apply {
+            font: "unused",
+            patch: false,
+            restart: true,
+            dry_run: false,
+            no_backup: false,
+            cache: &cache,
+        },
+        &unpatch_runner,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(unpatch_runner.polls_seen.load(Ordering::SeqCst), 16);
+    assert!(!app.status().unwrap().patched);
+}
+
+#[test]
+fn restart_settle_handles_already_exited_regex_names_cancellation_and_timeout() {
+    use better_fonts_cli::process::{SETTLE_POLL_INTERVAL, SETTLE_TIMEOUT, wait_for_exit};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    // 1. App already not running: settles on first pgrep exit-1 with zero sleeps,
+    //    and escapes ERE metacharacters in process_name.
+    {
+        struct AlreadyExited {
+            polls: AtomicUsize,
+            sleeps: AtomicUsize,
+            pgrep_args: Mutex<Vec<Vec<OsString>>>,
+        }
+        impl Runner for AlreadyExited {
+            fn output(
+                &self,
+                program: &OsStr,
+                args: &[OsString],
+                _: &CancellationToken,
+            ) -> Result<Vec<u8>> {
+                if program == "pgrep" {
+                    self.polls.fetch_add(1, Ordering::SeqCst);
+                    self.pgrep_args.lock().unwrap().push(args.to_vec());
+                    return Err(Error::Process {
+                        program: "pgrep".into(),
+                        message: "exit status: 1: ".into(),
+                    });
+                }
+                Ok(Vec::new())
+            }
+            fn sleep(&self, _: Duration, token: &CancellationToken) -> Result<()> {
+                self.sleeps.fetch_add(1, Ordering::SeqCst);
+                if token.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                Ok(())
+            }
+        }
+        let dir = temp();
+        let mut app = electron(dir.path());
+        app.process_name = "Foo.Bar (Beta)+1".into();
+        let runner = AlreadyExited {
+            polls: AtomicUsize::new(0),
+            sleeps: AtomicUsize::new(0),
+            pgrep_args: Mutex::new(Vec::new()),
+        };
+        app.apply(
+            &Apply {
+                font: "Maple Mono",
+                patch: true,
+                restart: true,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &runner,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(runner.polls.load(Ordering::SeqCst), 1);
+        assert_eq!(runner.sleeps.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            runner.pgrep_args.lock().unwrap().as_slice(),
+            &[vec![
+                OsString::from("-x"),
+                OsString::from("--"),
+                OsString::from("Foo\\.Bar \\(Beta\\)\\+1"),
+            ]]
+        );
+        // Empty process name returns immediately without calling pgrep.
+        wait_for_exit(
+            &runner,
+            "",
+            SETTLE_TIMEOUT,
+            SETTLE_POLL_INTERVAL,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(runner.polls.load(Ordering::SeqCst), 1);
+    }
+
+    // 2. Cancellation during pgrep probe aborts before replacing or reopening.
+    {
+        struct CancelInPgrep {
+            polls: AtomicUsize,
+            opened: AtomicUsize,
+        }
+        impl Runner for CancelInPgrep {
+            fn output(
+                &self,
+                program: &OsStr,
+                _: &[OsString],
+                token: &CancellationToken,
+            ) -> Result<Vec<u8>> {
+                if program == "pgrep" {
+                    let poll = self.polls.fetch_add(1, Ordering::SeqCst);
+                    if poll == 2 {
+                        token.cancel();
+                        return Err(Error::Cancelled);
+                    }
+                    return Ok(b"1111\n".to_vec());
+                }
+                if program == "open" {
+                    self.opened.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Vec::new())
+            }
+        }
+        let dir = temp();
+        let app = electron(dir.path());
+        let runner = CancelInPgrep {
+            polls: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+        };
+        let err = app
+            .apply(
+                &Apply {
+                    font: "Maple Mono",
+                    patch: true,
+                    restart: true,
+                    dry_run: false,
+                    no_backup: false,
+                    cache: &dir.path().join("cache"),
+                },
+                &runner,
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert!(!app.status().unwrap().patched);
+        assert_eq!(runner.opened.load(Ordering::SeqCst), 0);
+    }
+
+    // 3. Cancellation during polling sleep aborts before replacing or reopening.
+    {
+        struct CancelInSleep {
+            sleeps: AtomicUsize,
+            opened: AtomicUsize,
+        }
+        impl Runner for CancelInSleep {
+            fn output(
+                &self,
+                program: &OsStr,
+                _: &[OsString],
+                _: &CancellationToken,
+            ) -> Result<Vec<u8>> {
+                if program == "pgrep" {
+                    return Ok(b"2222\n".to_vec());
+                }
+                if program == "open" {
+                    self.opened.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Vec::new())
+            }
+            fn sleep(&self, _: Duration, token: &CancellationToken) -> Result<()> {
+                if self.sleeps.fetch_add(1, Ordering::SeqCst) == 1 {
+                    token.cancel();
+                    return Err(Error::Cancelled);
+                }
+                Ok(())
+            }
+        }
+        let dir = temp();
+        let app = electron(dir.path());
+        let runner = CancelInSleep {
+            sleeps: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+        };
+        let err = app
+            .apply(
+                &Apply {
+                    font: "Maple Mono",
+                    patch: true,
+                    restart: true,
+                    dry_run: false,
+                    no_backup: false,
+                    cache: &dir.path().join("cache"),
+                },
+                &runner,
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert!(!app.status().unwrap().patched);
+        assert_eq!(runner.opened.load(Ordering::SeqCst), 0);
+    }
+
+    // 4. Hung app exceeding the bounded timeout stops polling cleanly and proceeds to replace + open.
+    {
+        struct HungRunner {
+            polls: AtomicUsize,
+            sleeps: AtomicUsize,
+            opened: AtomicUsize,
+        }
+        impl Runner for HungRunner {
+            fn output(
+                &self,
+                program: &OsStr,
+                _: &[OsString],
+                _: &CancellationToken,
+            ) -> Result<Vec<u8>> {
+                if program == "pgrep" {
+                    self.polls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(b"9999\n".to_vec());
+                }
+                if program == "open" {
+                    self.opened.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Vec::new())
+            }
+            fn sleep(&self, _: Duration, _: &CancellationToken) -> Result<()> {
+                self.sleeps.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let dir = temp();
+        let app = electron(dir.path());
+        let runner = HungRunner {
+            polls: AtomicUsize::new(0),
+            sleeps: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+        };
+        app.apply(
+            &Apply {
+                font: "Maple Mono",
+                patch: true,
+                restart: true,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &runner,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let expected_polls =
+            (SETTLE_TIMEOUT.as_millis() / SETTLE_POLL_INTERVAL.as_millis()) as usize;
+        assert_eq!(runner.polls.load(Ordering::SeqCst), expected_polls);
+        assert_eq!(runner.sleeps.load(Ordering::SeqCst), expected_polls - 1);
+        assert_eq!(runner.opened.load(Ordering::SeqCst), 1);
+        assert!(app.status().unwrap().patched);
+    }
+}

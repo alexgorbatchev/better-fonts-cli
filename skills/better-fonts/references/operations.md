@@ -1,12 +1,12 @@
 ---
 created_on: 2026-10-14 11:57
-last_modified: 2026-12-18 11:15
+last_modified: 2026-12-18 11:40
 status: current
 ---
 
 ## Bundle mutation
 
-Requires macOS, the selected font installed, and a writable bundle parent. Native hooks also need Apple clang/lipo and the CoreText/Foundation/WebKit SDKs. Both drivers ad-hoc sign with codesign; restart quits the app with osascript and reopens it with `open -a` after replacement.
+Requires macOS, the selected font installed, and a writable bundle parent. Native hooks also need Apple clang/lipo and the CoreText/Foundation/WebKit SDKs. Both drivers ad-hoc sign with codesign; restart quits the app with osascript, polls `pgrep -x` until the process exits (up to 10s), replaces the bundle, and reopens it with `open -a`.
 
 Electron rewrites the configured packed preload inside the ASAR and, when `package.json` resolves to a packed UTF-8 JavaScript `main` entrypoint, prepends a guarded shim (`fonted-<id>-autoupdate-patch`) that neutralizes Electron's built-in `autoUpdater` (`setFeedURL`, `checkForUpdates`, `quitAndInstall`) for both CommonJS and ESM entrypoints so ad-hoc signed apps do not repeatedly download rejected updates; everything else stays intact. Unpatch removes both injections (including preload blocks written by the Go releases and legacy preload-only bundles) and leaves embedded-ASAR validation disabled.
 

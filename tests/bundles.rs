@@ -314,9 +314,9 @@ fn custom_app_without_process_name_patches_without_attempting_an_empty_restart()
     assert!(app.status().unwrap().patched);
     let calls = runner.calls.lock().unwrap();
     assert!(
-        !calls
-            .iter()
-            .any(|(program, _)| program == "open" || program == "osascript")
+        !calls.iter().any(|(program, _)| {
+            program == "open" || program == "osascript" || program == "pgrep"
+        })
     );
 }
 fn wire(version: u8, len: u8, state: u8) -> Vec<u8> {
@@ -381,5 +381,27 @@ fn real_subprocess_captures_errors_without_pipe_deadlock_and_honors_cancellation
         Err(Error::Cancelled)
     ));
     worker.join().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+
+    // Real SystemRunner::settle returns immediately when no matching process is running,
+    // and SystemRunner::sleep completes normal waits and aborts promptly on cancellation.
+    let fresh = CancellationToken::new();
+    let start = std::time::Instant::now();
+    runner.settle("bf-nonexistent", &fresh).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    runner
+        .sleep(std::time::Duration::from_millis(15), &fresh)
+        .unwrap();
+    let cancel_sleep = fresh.clone();
+    let sleeper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        cancel_sleep.cancel();
+    });
+    let start = std::time::Instant::now();
+    assert!(matches!(
+        runner.sleep(std::time::Duration::from_secs(5), &fresh),
+        Err(Error::Cancelled)
+    ));
+    sleeper.join().unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
