@@ -88,7 +88,16 @@ fn copy_tree(source: &Path, destination: &Path, token: &CancellationToken) -> Re
     copy_attributes(source, destination)?;
     Ok(())
 }
-pub(crate) fn lock(path: &Path) -> Result<File> {
+/// Releases the advisory lock explicitly on drop so concurrent `fork()`-to-`exec()`
+/// windows holding an inherited `O_CLOEXEC` duplicate of the open file description
+/// cannot keep the lock held after the owner finishes.
+pub(crate) struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+pub(crate) fn lock(path: &Path) -> Result<Lock> {
     let key = crate::sha256_hex(path.as_os_str().as_encoded_bytes());
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -102,7 +111,7 @@ pub(crate) fn lock(path: &Path) -> Result<File> {
     let file = options.open(crate::parent(path).join(format!(".better-fonts-{key}.lock")))?;
     file.try_lock()
         .map_err(|e| invalid(format!("application is busy or cannot be locked: {e}")))?;
-    Ok(file)
+    Ok(Lock(file))
 }
 pub(crate) fn replace(
     original: &Path,

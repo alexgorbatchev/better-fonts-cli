@@ -223,6 +223,93 @@ fn app_lock_rejects_a_second_writer_and_releases_on_drop() {
 }
 #[cfg(unix)]
 #[test]
+fn app_lock_unlocks_explicitly_even_when_a_concurrent_fork_is_before_exec() {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Child, Command},
+        sync::Arc,
+        thread::JoinHandle,
+        time::Duration,
+    };
+
+    struct ForkingCompiler {
+        spawner: Mutex<Option<JoinHandle<Child>>>,
+    }
+    impl Runner for ForkingCompiler {
+        fn output(
+            &self,
+            program: &OsStr,
+            args: &[OsString],
+            _: &CancellationToken,
+        ) -> Result<Vec<u8>> {
+            if program == "lipo" {
+                return Ok(b"arm64".into());
+            }
+            if program == "clang" {
+                let index = args.iter().position(|v| v == "-o").unwrap();
+                fs::write(&args[index + 1], b"compiled")?;
+            }
+            if program == "codesign" {
+                let mut guard = self.spawner.lock().unwrap();
+                if guard.is_none() {
+                    // Simulate a concurrent thread's Command::spawn between fork() and execve(),
+                    // when the child still holds an O_CLOEXEC duplicate of the lock's open file description.
+                    let mut cmd = Command::new("true");
+                    // SAFETY: nanosleep is async-signal-safe per POSIX signal-safety(7) and touches no Rust state.
+                    unsafe {
+                        cmd.pre_exec(|| {
+                            let ts = libc::timespec {
+                                tv_sec: 0,
+                                tv_nsec: 150_000_000,
+                            };
+                            libc::nanosleep(&ts, std::ptr::null_mut());
+                            Ok(())
+                        });
+                    }
+                    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let started_flag = Arc::clone(&started);
+                    *guard = Some(std::thread::spawn(move || {
+                        started_flag.store(true, Ordering::SeqCst);
+                        cmd.spawn().unwrap()
+                    }));
+                    while !started.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    // Give the thread time to enter fork() while the lock is held (still inside pre_exec).
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    let dir = temp();
+    let app = fixture(dir.path());
+    let cache = dir.path().join("cache");
+    let runner = ForkingCompiler {
+        spawner: Mutex::new(None),
+    };
+    let options = Apply {
+        font: "Font",
+        patch: true,
+        restart: false,
+        dry_run: false,
+        no_backup: false,
+        cache: &cache,
+    };
+    app.apply(&options, &runner, &CancellationToken::new())
+        .unwrap();
+    // Immediately re-acquire the lock while the forked child is still in pre_exec.
+    let second = app.apply(&options, &runner, &CancellationToken::new());
+    // Join the spawner and reap its child regardless of test outcome.
+    if let Some(handle) = runner.spawner.lock().unwrap().take() {
+        let mut child = handle.join().unwrap();
+        let _ = child.wait();
+    }
+    second.unwrap();
+}
+#[cfg(unix)]
+#[test]
 fn special_bundle_files_fail_without_blocking_or_touching_originals() {
     let dir = temp();
     let app = fixture(dir.path());
