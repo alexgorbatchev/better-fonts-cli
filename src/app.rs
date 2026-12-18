@@ -66,6 +66,47 @@ fn safe_relative(path: &Path) -> bool {
             .components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
+fn resolve_electron_main(archive: &mut Archive) -> Result<Option<(String, injection::ModuleKind)>> {
+    if !archive.contains("package.json") {
+        return Ok(None);
+    }
+    let bytes = archive.extract("package.json")?;
+    let Ok(pkg) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(None);
+    };
+    let Some(raw) = pkg.get("main").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    let normalized = raw.trim().replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let has_js_ext =
+        trimmed.ends_with(".js") || trimmed.ends_with(".cjs") || trimmed.ends_with(".mjs");
+    let candidates = if has_js_ext {
+        vec![trimmed.to_owned()]
+    } else {
+        vec![
+            format!("{trimmed}.js"),
+            format!("{trimmed}.cjs"),
+            format!("{trimmed}.mjs"),
+            format!("{trimmed}/index.js"),
+        ]
+    };
+    let Some(path) = candidates.into_iter().find(|c| archive.contains(c)) else {
+        return Ok(None);
+    };
+    let is_module = pkg.get("type").and_then(serde_json::Value::as_str) == Some("module");
+    let kind = if path.ends_with(".cjs") {
+        injection::ModuleKind::CommonJs
+    } else if path.ends_with(".mjs") || is_module {
+        injection::ModuleKind::Esm
+    } else {
+        injection::ModuleKind::CommonJs
+    };
+    Ok(Some((path, kind)))
+}
 impl App {
     fn archive_path(&self, bundle: &Path) -> Result<PathBuf> {
         if !safe_relative(&self.asar_path) {
@@ -145,12 +186,42 @@ impl App {
                 let data = archive.extract(&self.preload_path)?;
                 let text = std::str::from_utf8(&data)
                     .map_err(|_| invalid("preload is not UTF-8 JavaScript"))?;
-                let text = if options.patch {
+                let mut preload = if options.patch {
                     injection::inject(text, &self.id, options.font)?
                 } else {
                     injection::strip(text, &self.id)?
                 };
-                archive.replace(&self.preload_path, text.as_bytes())?;
+                if let Some((main_path, kind)) = resolve_electron_main(&mut archive)? {
+                    if main_path == self.preload_path {
+                        preload = if options.patch {
+                            injection::inject_autoupdate(&preload, &self.id, kind)?
+                        } else {
+                            injection::strip_autoupdate(&preload, &self.id)?
+                        };
+                        archive.replace(&self.preload_path, preload.as_bytes())?;
+                    } else {
+                        let main_bytes = archive.extract(&main_path)?;
+                        if let Ok(main_text) = std::str::from_utf8(&main_bytes) {
+                            let updated = if options.patch {
+                                injection::inject_autoupdate(main_text, &self.id, kind)?
+                            } else {
+                                injection::strip_autoupdate(main_text, &self.id)?
+                            };
+                            if updated != main_text {
+                                archive.replace_many(&[
+                                    (self.preload_path.as_str(), preload.as_bytes()),
+                                    (main_path.as_str(), updated.as_bytes()),
+                                ])?;
+                            } else {
+                                archive.replace(&self.preload_path, preload.as_bytes())?;
+                            }
+                        } else {
+                            archive.replace(&self.preload_path, preload.as_bytes())?;
+                        }
+                    }
+                } else {
+                    archive.replace(&self.preload_path, preload.as_bytes())?;
+                }
                 crate::fuses::disable(&crate::fuses::framework_binary(&staged)?)?;
             }
         }

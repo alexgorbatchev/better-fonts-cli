@@ -414,3 +414,384 @@ async fn cli_mutations_respect_config_overrides_and_return_batch_failures_once()
     .unwrap_err();
     assert_eq!(cli::exit_status(&error), 6);
 }
+
+fn pack_asar(path: &Path, files: &[(&str, &[u8], bool)]) {
+    let mut root = serde_json::Map::new();
+    let mut payload = Vec::new();
+    for &(rel, bytes, with_integrity) in files {
+        let offset = payload.len().to_string();
+        payload.extend_from_slice(bytes);
+        let mut entry = json!({
+            "size": bytes.len(),
+            "offset": offset,
+        });
+        if with_integrity {
+            entry["integrity"] = json!({
+                "algorithm": "SHA256",
+                "blockSize": 64,
+                "hash": "stale-placeholder",
+                "blocks": ["stale-placeholder"],
+                "vendor": 7,
+            });
+        }
+        let parts: Vec<&str> = rel.split('/').collect();
+        let mut current = &mut root;
+        for dir in &parts[..parts.len() - 1] {
+            let child = current
+                .entry((*dir).to_owned())
+                .or_insert_with(|| json!({"files": {}}));
+            current = child.get_mut("files").unwrap().as_object_mut().unwrap();
+        }
+        current.insert(parts[parts.len() - 1].to_owned(), entry);
+    }
+    let header = json!({"custom": {"keep": true}, "files": root});
+    let bytes = serde_json::to_vec(&header).unwrap();
+    let padded = (bytes.len() + 3) & !3;
+    let mut file = fs::File::create(path).unwrap();
+    for word in [4, padded as u32 + 8, padded as u32 + 4, bytes.len() as u32] {
+        file.write_all(&word.to_le_bytes()).unwrap();
+    }
+    file.write_all(&bytes).unwrap();
+    file.write_all(&vec![0; padded - bytes.len()]).unwrap();
+    file.write_all(&payload).unwrap();
+}
+
+fn electron_with_files(root: &Path, id: &str, preload: &str, files: &[(&str, &[u8], bool)]) -> App {
+    let path = root.join("Claude.app");
+    fs::create_dir_all(path.join("Contents/Resources")).unwrap();
+    fs::create_dir_all(path.join("Contents/Frameworks/Electron Framework.framework/Versions/A"))
+        .unwrap();
+    pack_asar(&path.join("Contents/Resources/app.asar"), files);
+    let mut wire = better_fonts_cli::fuses::SENTINEL.to_vec();
+    wire.extend([1, 5, b'0', b'0', b'0', b'0', b'1']);
+    fs::write(
+        path.join("Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework"),
+        wire,
+    )
+    .unwrap();
+    App {
+        id: id.into(),
+        name: "Claude".into(),
+        path,
+        process_name: "Claude".into(),
+        driver: Driver::Electron,
+        asar_path: "app.asar".into(),
+        preload_path: preload.into(),
+    }
+}
+
+#[test]
+fn electron_patch_neutralizes_dotted_main_autoupdater_is_idempotent_and_unpatches_cleanly() {
+    let dir = temp();
+    let pkg = br#"{"name":"claude","main":".vite/build/launcher.js"}"#;
+    let launcher = b"\"use strict\";\nconst { autoUpdater, app } = require('electron');\nmodule.exports = { autoUpdater, app };\n";
+    let preload = b"console.log('preload');\n";
+    let untouched = b"keep-me-intact";
+    let app = electron_with_files(
+        dir.path(),
+        "claude",
+        ".vite/build/mainView.js",
+        &[
+            ("package.json", pkg, true),
+            (".vite/build/launcher.js", launcher, true),
+            (".vite/build/mainView.js", preload, true),
+            ("other.bin", untouched, true),
+        ],
+    );
+    let tools = Tools {
+        failure: None,
+        remove_stage: false,
+        calls: Default::default(),
+    };
+    let token = CancellationToken::new();
+    let cache = dir.path().join("cache");
+    let archive_path = app.path.join("Contents/Resources/app.asar");
+    #[cfg(target_os = "linux")]
+    xattr::set(&archive_path, "user.better-fonts-test", b"keep").unwrap();
+
+    // Patch
+    app.apply(
+        &Apply {
+            font: "Maple Mono",
+            patch: true,
+            restart: false,
+            dry_run: false,
+            no_backup: false,
+            cache: &cache,
+        },
+        &tools,
+        &token,
+    )
+    .unwrap();
+
+    let mut archive = Archive::open(&archive_path).unwrap();
+    let patched_preload =
+        String::from_utf8(archive.extract(".vite/build/mainView.js").unwrap()).unwrap();
+    let patched_main =
+        String::from_utf8(archive.extract(".vite/build/launcher.js").unwrap()).unwrap();
+    assert!(patched_preload.contains("/*fonted-claude-patch*/"));
+    assert!(patched_main.starts_with("\"use strict\";\n/*fonted-claude-autoupdate-patch*/"));
+    assert!(patched_main.contains("/*fonted-claude-autoupdate-patch-end*/\n"));
+    assert_eq!(archive.extract("other.bin").unwrap(), untouched);
+    assert_eq!(archive.header()["custom"]["keep"], true);
+    let main_integrity =
+        &archive.header()["files"][".vite"]["files"]["build"]["files"]["launcher.js"]["integrity"];
+    assert_eq!(main_integrity["vendor"], 7);
+    assert_ne!(main_integrity["hash"], "stale-placeholder");
+    assert_eq!(
+        archive.header()["files"]["other.bin"]["integrity"]["hash"],
+        "stale-placeholder"
+    );
+
+    // Re-patch is idempotent on main and updates font on preload
+    app.apply(
+        &Apply {
+            font: "JetBrains Mono",
+            patch: true,
+            restart: false,
+            dry_run: false,
+            no_backup: false,
+            cache: &cache,
+        },
+        &tools,
+        &token,
+    )
+    .unwrap();
+    let mut archive = Archive::open(&archive_path).unwrap();
+    let repatched_main =
+        String::from_utf8(archive.extract(".vite/build/launcher.js").unwrap()).unwrap();
+    assert_eq!(repatched_main, patched_main);
+    assert_eq!(
+        repatched_main
+            .matches("/*fonted-claude-autoupdate-patch*/")
+            .count(),
+        1
+    );
+    assert_eq!(
+        app.status().unwrap().font.as_deref(),
+        Some("JetBrains Mono")
+    );
+
+    // Unpatch restores both files cleanly
+    app.apply(
+        &Apply {
+            font: "unused",
+            patch: false,
+            restart: false,
+            dry_run: false,
+            no_backup: false,
+            cache: &cache,
+        },
+        &tools,
+        &token,
+    )
+    .unwrap();
+    assert!(!app.status().unwrap().patched);
+    let mut archive = Archive::open(&archive_path).unwrap();
+    assert_eq!(archive.extract(".vite/build/mainView.js").unwrap(), preload);
+    assert_eq!(
+        archive.extract(".vite/build/launcher.js").unwrap(),
+        launcher
+    );
+    assert_eq!(archive.extract("other.bin").unwrap(), untouched);
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        xattr::get(&archive_path, "user.better-fonts-test").unwrap(),
+        Some(b"keep".to_vec())
+    );
+}
+
+#[test]
+fn electron_unpatch_succeeds_on_legacy_preload_only_bundle() {
+    let dir = temp();
+    let pkg = br#"{"name":"claude","main":"./.vite/build/launcher.js"}"#;
+    let launcher = b"const { autoUpdater } = require('electron');\n";
+    let legacy_preload =
+        better_fonts_cli::injection::inject("console.log('orig');\n", "claude", "Maple Mono")
+            .unwrap();
+    let app = electron_with_files(
+        dir.path(),
+        "claude",
+        ".vite/build/mainView.js",
+        &[
+            ("package.json", pkg, false),
+            (".vite/build/launcher.js", launcher, true),
+            (".vite/build/mainView.js", legacy_preload.as_bytes(), true),
+        ],
+    );
+    let tools = Tools {
+        failure: None,
+        remove_stage: false,
+        calls: Default::default(),
+    };
+    app.apply(
+        &Apply {
+            font: "unused",
+            patch: false,
+            restart: false,
+            dry_run: false,
+            no_backup: false,
+            cache: &dir.path().join("cache"),
+        },
+        &tools,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(!app.status().unwrap().patched);
+    let mut archive = Archive::open(&app.path.join("Contents/Resources/app.asar")).unwrap();
+    assert_eq!(
+        archive.extract(".vite/build/mainView.js").unwrap(),
+        b"console.log('orig');\n"
+    );
+    assert_eq!(
+        archive.extract(".vite/build/launcher.js").unwrap(),
+        launcher
+    );
+    // Main was untouched, so its original integrity metadata was not unnecessarily rewritten
+    assert_eq!(
+        archive.header()["files"][".vite"]["files"]["build"]["files"]["launcher.js"]["integrity"]["hash"],
+        "stale-placeholder"
+    );
+}
+
+#[test]
+fn electron_patch_handles_esm_cjs_extensionless_same_file_and_missing_or_invalid_main() {
+    let tools = Tools {
+        failure: None,
+        remove_stage: false,
+        calls: Default::default(),
+    };
+    let token = CancellationToken::new();
+
+    // 1. ESM via package.json "type": "module" with extensionless "main": "./dist/main"
+    {
+        let dir = temp();
+        let pkg = br#"{"name":"esm-app","type":"module","main":"./dist/main"}"#;
+        let main = b"import { app } from 'electron';\n";
+        let preload = b"console.log('p');\n";
+        let app = electron_with_files(
+            dir.path(),
+            "esm",
+            "preload.js",
+            &[
+                ("package.json", pkg, false),
+                ("dist/main.js", main, false),
+                ("preload.js", preload, false),
+            ],
+        );
+        app.apply(
+            &Apply {
+                font: "Maple Mono",
+                patch: true,
+                restart: false,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &tools,
+            &token,
+        )
+        .unwrap();
+        let mut archive = Archive::open(&app.path.join("Contents/Resources/app.asar")).unwrap();
+        let patched_main = String::from_utf8(archive.extract("dist/main.js").unwrap()).unwrap();
+        assert!(patched_main.contains("createRequire"));
+        assert!(patched_main.contains("/*fonted-esm-autoupdate-patch*/"));
+    }
+
+    // 2. .cjs stays CommonJS even when package.json has "type": "module", and main == preload works
+    {
+        let dir = temp();
+        let pkg = br#"{"name":"same","type":"module","main":"./entry.cjs"}"#;
+        let entry = b"console.log('both');\n";
+        let app = electron_with_files(
+            dir.path(),
+            "same",
+            "entry.cjs",
+            &[("package.json", pkg, false), ("entry.cjs", entry, false)],
+        );
+        app.apply(
+            &Apply {
+                font: "Maple Mono",
+                patch: true,
+                restart: false,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &tools,
+            &token,
+        )
+        .unwrap();
+        let mut archive = Archive::open(&app.path.join("Contents/Resources/app.asar")).unwrap();
+        let patched = String::from_utf8(archive.extract("entry.cjs").unwrap()).unwrap();
+        assert!(patched.contains("/*fonted-same-autoupdate-patch*/"));
+        assert!(!patched.contains("createRequire"));
+        assert!(patched.contains("/*fonted-same-patch*/"));
+
+        app.apply(
+            &Apply {
+                font: "unused",
+                patch: false,
+                restart: false,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &tools,
+            &token,
+        )
+        .unwrap();
+        let mut archive = Archive::open(&app.path.join("Contents/Resources/app.asar")).unwrap();
+        assert_eq!(archive.extract("entry.cjs").unwrap(), entry);
+    }
+
+    // 3. Invalid JSON, missing main, empty main, non-JS main, missing main file, non-UTF-8 main are skipped gracefully
+    type GracefulCase<'a> = (&'a [u8], Option<(&'a str, &'a [u8])>);
+    let graceful_cases: &[GracefulCase<'_>] = &[
+        (b"{not-json", None),
+        (br#"{"name":"no-main"}"#, None),
+        (br#"{"main":"   "}"#, None),
+        (br#"{"main":"missing.js"}"#, None),
+        (br#"{"main":"native.node"}"#, Some(("native.node", b"bin"))),
+        (
+            br#"{"main":"bad.js"}"#,
+            Some(("bad.js", &[0xff, 0xfe, 0xfd])),
+        ),
+    ];
+    for (idx, (pkg, extra)) in graceful_cases.iter().enumerate() {
+        let dir = temp();
+        let preload = b"console.log('ok');\n";
+        let mut files: Vec<(&str, &[u8], bool)> =
+            vec![("package.json", pkg, false), ("preload.js", preload, false)];
+        if let Some((name, data)) = extra {
+            files.push((name, data, false));
+        }
+        let app = electron_with_files(dir.path(), &format!("case-{idx}"), "preload.js", &files);
+        app.apply(
+            &Apply {
+                font: "Maple Mono",
+                patch: true,
+                restart: false,
+                dry_run: false,
+                no_backup: false,
+                cache: &dir.path().join("cache"),
+            },
+            &tools,
+            &token,
+        )
+        .unwrap();
+        assert_eq!(app.status().unwrap().font.as_deref(), Some("Maple Mono"));
+    }
+
+    // 4. Non-UTF-8 preload still fails closed in status()
+    {
+        let dir = temp();
+        let app = electron_with_files(
+            dir.path(),
+            "bad-preload",
+            "preload.js",
+            &[("preload.js", &[0xff, 0xfe], false)],
+        );
+        assert!(app.status().is_err());
+    }
+}

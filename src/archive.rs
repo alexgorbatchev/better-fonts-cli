@@ -117,6 +117,9 @@ impl Archive {
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
+    pub fn contains(&self, path: &str) -> bool {
+        self.entries.contains_key(path)
+    }
     pub fn extract(&mut self, path: &str) -> Result<Vec<u8>> {
         let &(offset, size) = self
             .entries
@@ -135,34 +138,47 @@ impl Archive {
     }
     /// Publish a replacement only after the complete rebuilt archive is synced.
     pub fn replace(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        if !self.entries.contains_key(path) {
-            return Err(invalid(format!("packed ASAR file not found: {path}")));
+        self.replace_many(&[(path, data)])
+    }
+    /// Atomically replace one or more packed entries in a single archive rebuild.
+    pub fn replace_many(&mut self, updates: &[(&str, &[u8])]) -> Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut map = BTreeMap::new();
+        for &(path, data) in updates {
+            if !self.entries.contains_key(path) {
+                return Err(invalid(format!("packed ASAR file not found: {path}")));
+            }
+            if map.insert(path, data).is_some() {
+                return Err(invalid(format!("duplicate ASAR replacement path: {path}")));
+            }
         }
         let mut header = self.header.clone();
-        let target = entry_mut(&mut header, path).unwrap();
-        if let Some(integrity) = target.get_mut("integrity") {
-            if integrity["algorithm"] != "SHA256" {
-                return Err(invalid("unsupported ASAR integrity algorithm"));
+        for (&path, &data) in &map {
+            let target = entry_mut(&mut header, path).unwrap();
+            if let Some(integrity) = target.get_mut("integrity") {
+                if integrity["algorithm"] != "SHA256" {
+                    return Err(invalid("unsupported ASAR integrity algorithm"));
+                }
+                let block = integrity["blockSize"]
+                    .as_u64()
+                    .filter(|v| *v > 0)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| invalid("invalid ASAR integrity blockSize"))?;
+                integrity["hash"] = json!(hex(data));
+                integrity["blocks"] = json!(if data.is_empty() {
+                    vec![hex(data)]
+                } else {
+                    data.chunks(block).map(hex).collect::<Vec<_>>()
+                });
             }
-            let block = integrity["blockSize"]
-                .as_u64()
-                .filter(|v| *v > 0)
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or_else(|| invalid("invalid ASAR integrity blockSize"))?;
-            integrity["hash"] = json!(hex(data));
-            integrity["blocks"] = json!(if data.is_empty() {
-                vec![hex(data)]
-            } else {
-                data.chunks(block).map(hex).collect::<Vec<_>>()
-            });
         }
         let mut offset = 0u64;
         for (name, &(_, size)) in &self.entries {
-            let size = if name == path {
-                data.len() as u64
-            } else {
-                size
-            };
+            let size = map
+                .get(name.as_str())
+                .map_or(size, |data| data.len() as u64);
             let entry = entry_mut(&mut header, name).unwrap();
             entry["size"] = json!(size);
             entry["offset"] = json!(offset.to_string());
@@ -185,7 +201,7 @@ impl Archive {
         output.write_all(&json)?;
         output.write_all(&[0; 3][..padded - json.len()])?;
         for (name, &(old_offset, size)) in &self.entries {
-            if name == path {
+            if let Some(&data) = map.get(name.as_str()) {
                 output.write_all(data)?;
             } else {
                 self.file.seek(SeekFrom::Start(self.start + old_offset))?;

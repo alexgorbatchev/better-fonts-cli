@@ -4,7 +4,7 @@ description: Use when operating better-fonts to inspect, patch, or restore macOS
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 11:57
-  last_modified: 2026-12-16 05:38
+  last_modified: 2026-12-18 11:15
   status: current
 ---
 

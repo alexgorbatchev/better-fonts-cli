@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 11:57
-last_modified: 2026-12-16 05:38
+last_modified: 2026-12-18 11:15
 status: current
 ---
 
@@ -8,7 +8,7 @@ status: current
 
 Requires macOS, the selected font installed, and a writable bundle parent. Native hooks also need Apple clang/lipo and the CoreText/Foundation/WebKit SDKs. Both drivers ad-hoc sign with codesign; restart quits the app with osascript and reopens it with `open -a` after replacement.
 
-Electron rewrites only the configured packed preload inside the ASAR and keeps everything else intact. Unpatch also removes injection blocks written by the Go releases and leaves embedded-ASAR validation disabled.
+Electron rewrites the configured packed preload inside the ASAR and, when `package.json` resolves to a packed UTF-8 JavaScript `main` entrypoint, prepends a guarded shim (`fonted-<id>-autoupdate-patch`) that neutralizes Electron's built-in `autoUpdater` (`setFeedURL`, `checkForUpdates`, `quitAndInstall`) for both CommonJS and ESM entrypoints so ad-hoc signed apps do not repeatedly download rejected updates; everything else stays intact. Unpatch removes both injections (including preload blocks written by the Go releases and legacy preload-only bundles) and leaves embedded-ASAR validation disabled.
 
 Native hooks keep `.bak` and `.orig` copies of the original executable; the launcher runs `.orig`. Unpatch restores `.bak`, falling back to `.orig`, and keeps `.bak`. `--no-backup` removes `.bak` after patching but keeps `.orig`. Native patches from older releases carry no metadata, so status reports their font only when it is in the Maple Mono family, otherwise null.
 
