@@ -24,7 +24,7 @@ fn binary_handles_raw_version_help_relative_configuration_and_errors_once() {
     for mode in ["0", "1", "true", "yes"] {
         let output = run(directory.path(), &["--version"], mode);
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"1.6.0\n");
+        assert_eq!(output.stdout, b"1.6.1\n");
         assert!(output.stderr.is_empty());
         let output = run(directory.path(), &["--help"], mode);
         assert!(output.status.success());
@@ -171,7 +171,7 @@ fn upgrade_reports_a_current_version_from_the_configured_channel() {
         let mut request = [0; 1024];
         let length = stream.read(&mut request).unwrap();
         stream
-            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /owner/repo/releases/tag/v1.6.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /owner/repo/releases/tag/v1.6.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .unwrap();
         String::from_utf8_lossy(&request[..length]).into_owned()
     });
@@ -187,7 +187,7 @@ fn upgrade_reports_a_current_version_from_the_configured_channel() {
         .unwrap();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "Checking for latest release...\nbetter-fonts is already up to date (v1.6.0).\n",
+        "Checking for latest release...\nbetter-fonts is already up to date (v1.6.1).\n",
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

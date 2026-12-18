@@ -22,7 +22,7 @@ async fn offline_metadata_commands_have_exact_output_no_config_writes_and_write_
         cli::execute(["better-fonts", "--version"], &environment, &mut output)
             .await
             .unwrap();
-        assert_eq!(output, b"1.6.0\n");
+        assert_eq!(output, b"1.6.1\n");
         assert!(
             cli::execute(
                 ["better-fonts", "skill", "extra"],

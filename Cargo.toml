@@ -1,6 +1,6 @@
 [package]
 name = "better-fonts-cli"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 license = "MIT"
 description = "Stage and apply custom fonts to macOS application bundles"
